@@ -1,114 +1,115 @@
 ---
 import Layout from "../layouts/Layout.astro";
-import Demo from "../components/Demo.astro";
+import Wheel from "../components/Wheel.astro";
 import DownloadButton from "../components/DownloadButton.astro";
 
-const features = [
+const steps = [
   {
-    icon: "◎",
-    title: "HUD on a tap",
-    body: "Tap or swipe on your trackpad and a wheel of your apps, websites and actions appears under the pointer. Nest groups, pick a theme.",
+    title: "Tap the trackpad",
+    body: "You pick the tap or swipe that opens each wheel. An Apple trackpad, a ZSA Navigator or a hotkey all work.",
   },
   {
-    icon: "▥",
-    title: "Window tiling",
-    body: "Halves, thirds, quarters, fill the desktop or full screen, from a tile or a hotkey you assign.",
+    title: "The wheel opens under your pointer",
+    body: "Two to sixteen tiles, arranged the way you set them up. No Dock trip, no searching.",
   },
   {
-    icon: "⌘",
-    title: "Macros and hotkeys",
-    body: "Chain keystrokes and app launches into a named macro. One organizer shows every key, gesture and conflict.",
+    title: "Choose a tile",
+    body: "It opens the app, tiles the window, runs the macro, or opens another wheel.",
+  },
+];
+
+const more = [
+  {
+    title: "Rules per app",
+    body: "Give an app its own gestures and shortcuts. They apply while that app is in front.",
   },
   {
-    icon: "◈",
-    title: "Chrome tabs and bookmarks",
-    body: "A HUD of your open Chrome tabs, most recent first, with favicons and profile names. Bookmarks too.",
+    title: "Settings sync",
+    body: "Encrypted sync between your Macs, or a plain settings file in a folder you pick.",
   },
   {
-    icon: "#",
-    title: "Slack channels",
-    body: "Jump to a Slack channel or conversation from the wheel without leaving what you are doing.",
+    title: "ZSA Navigator",
+    body: "Use the Navigator trackpad for taps and swipes, and tune how it responds.",
   },
   {
-    icon: "≋",
-    title: "Voice mode",
-    body: "Say “open Slack”. Rota matches it against your own actions and shows the best three. Nothing runs until you confirm.",
-    paid: true,
+    title: "Themes",
+    body: "Change how the wheel looks, and set how many tiles each one holds.",
+  },
+  {
+    title: "Local agents",
+    body: "Let Claude Code or another MCP client on your Mac edit your tiles and bookmarks. Off until you turn it on.",
+  },
+  {
+    title: "Updates",
+    body: "Rota checks for a new version once a day and installs it in place when you say so.",
   },
 ];
 ---
 
 <Layout
   title="Rota — a radial HUD for your Mac"
-  description="Tap your trackpad and a wheel of your apps, windows, Chrome tabs and macros appears under your fingers. Free for macOS."
+  description="Tap your trackpad and a wheel of your apps, windows, Chrome tabs and macros opens under your pointer. Free for macOS."
+  stage
 >
-  <section class="hero wrap">
-    <h1>Your Mac, one tap away.</h1>
-    <p class="lede">
-      Tap the trackpad and a wheel of your apps, windows, tabs and macros
-      appears under your fingers. Free for Mac, Voice mode optional.
-    </p>
-    <div class="button-row">
-      <DownloadButton />
-    </div>
-    <div class="button-row tour-row">
-      <button
-        class="button secondary"
-        type="button"
-        data-tour-toggle
-        aria-expanded="false"
-        aria-controls="tour"
-      >
-        Watch the 60-second tour <span aria-hidden="true">▷</span>
-      </button>
-    </div>
-    <div class="tour" id="tour" hidden>
-      <video
-        controls
-        playsinline
-        preload="none"
-        poster="/rota-tour-poster.jpg"
-        width="1280"
-        height="800"
-        data-tour-video
-      >
-        <source src="/rota-tour.mp4" type="video/mp4" />
-        Your browser cannot play this video.
-        <a href="/rota-tour.mp4">Download the tour (MP4)</a>.
-      </video>
-      <p class="fineprint">
-        Recorded from the interactive demo below. Captions, no sound.
-      </p>
-    </div>
-    <div id="playground">
-      <Demo />
+  <section class="stage">
+    <div class="wrap stage-grid">
+      <div class="stage-copy">
+        <h1>Your Mac, one tap away.</h1>
+        <p class="lede">
+          Tap the trackpad and a wheel of your apps, windows, tabs and macros
+          opens under your pointer. Free for Mac.
+        </p>
+        <DownloadButton variant="large" />
+      </div>
+      <Wheel />
     </div>
   </section>
 
-  <section class="section wrap" id="features">
-    <div class="section-heading">
-      <h2>What it does</h2>
-      <p>A native menu bar app. Everything here is in the download.</p>
-    </div>
-    <div class="feature-grid">
+  <section class="band wrap" aria-labelledby="how-heading">
+    <h2 id="how-heading">Three moves, and you are there</h2>
+    <ol class="moves">
       {
-        features.map((f) => (
-          <article class="card">
-            <span class="feature-icon" aria-hidden="true">
-              {f.icon}
-            </span>
-            <h3>
-              {f.title}
-              {f.paid && <span class="tag">PAID</span>}
-            </h3>
-            <p>{f.body}</p>
-          </article>
+        steps.map((step) => (
+          <li>
+            <h3>{step.title}</h3>
+            <p>{step.body}</p>
+          </li>
         ))
       }
-    </div>
+    </ol>
   </section>
 
-  <div class="wrap">
+  <section class="band wrap split" aria-labelledby="tour-heading">
+    <div class="split-copy">
+      <h2 id="tour-heading">See it in a minute</h2>
+      <p>
+        A 60-second tour of the wheel, window tiling, Chrome tabs, macros,
+        sync and Voice mode. Captions, no sound.
+      </p>
+    </div>
+    <video controls playsinline preload="none" poster="/rota-tour-poster.jpg" width="1280" height="800">
+      <source src="/rota-tour.mp4" type="video/mp4" />
+      Your browser cannot play this video.
+      <a href="/rota-tour.mp4">Download the tour (MP4)</a>.
+    </video>
+  </section>
+
+  <section class="band wrap" aria-labelledby="more-heading">
+    <h2 id="more-heading">Also in the download</h2>
+    <p class="band-lede">
+      The wheel above covers apps, windows, tabs, Slack, macros, media and
+      profiles. These come with it.
+    </p>
+    <dl class="spec">
+      {
+        more.map((item) => (
+          <div>
+            <dt>{item.title}</dt>
+            <dd>{item.body}</dd>
+          </div>
+        ))
+      }
+    </dl>
     <p class="works-with">
       Works with
       <span>Apple trackpad</span>
@@ -116,35 +117,47 @@ const features = [
       <span>Google Chrome</span>
       <span>Slack</span>
     </p>
-  </div>
+  </section>
 
-  <section class="section wrap" id="download">
-    <div class="card download-panel">
-      <h2>Download Rota</h2>
-      <DownloadButton withVersion variant="large" label="Download Rota" />
-      <p class="fineprint">
-        Free. Takes a minute to install. <a href="/download/">Install steps and checksum</a>
+  <section class="band wrap split" aria-labelledby="private-heading">
+    <div class="split-copy">
+      <h2 id="private-heading">What stays on your Mac</h2>
+    </div>
+    <div class="prose">
+      <p>
+        Gestures, hotkeys, macros and wheels run locally. Rota asks for
+        Accessibility because macOS requires it to read trackpad input, send
+        the keystrokes you set up and move windows. You can take it back in
+        System Settings at any time.
+      </p>
+      <p>
+        Sync uploads your settings only if you sign in. Voice mode sends audio
+        to the provider you choose, with your own API key. The daily update
+        check downloads one small file from this site.
       </p>
     </div>
   </section>
-</Layout>
 
-<script>
-  const toggle = document.querySelector<HTMLButtonElement>("[data-tour-toggle]");
-  const tour = document.getElementById("tour");
-  const video = document.querySelector<HTMLVideoElement>("[data-tour-video]");
-  if (toggle && tour && video) {
-    toggle.addEventListener("click", () => {
-      const open = tour.hidden;
-      tour.hidden = !open;
-      toggle.setAttribute("aria-expanded", String(open));
-      toggle.firstChild!.textContent = open ? "Hide the tour " : "Watch the 60-second tour ";
-      if (open) {
-        tour.scrollIntoView({ block: "nearest", behavior: "smooth" });
-        video.play().catch(() => {});
-      } else {
-        video.pause();
-      }
-    });
-  }
-</script>
+  <section class="stage closing" id="download" aria-labelledby="download-heading">
+    <div class="wrap closing-grid">
+      <div>
+        <h2 id="download-heading">Get Rota</h2>
+        <p class="lede">
+          Free. Voice mode is the one paid extra, and you can add it later.
+          {" "}<a href="/pricing/">See pricing</a>
+        </p>
+        <DownloadButton withVersion variant="large" label="Download Rota" />
+      </div>
+      <ol class="install">
+        <li><span>Open the disk image and drag Rota to Applications.</span></li>
+        <li><span>Open Rota. It lives in your menu bar.</span></li>
+        <li>
+          <span>
+            Grant Accessibility when macOS asks.
+            <a href="/download/">Install steps and checksum</a>
+          </span>
+        </li>
+      </ol>
+    </div>
+  </section>
+</Layout>

@@ -7,7 +7,7 @@
 // screenshotted once. assemble.mjs turns the frames into the mp4.
 //
 // Usage: serve the built site first (see script.md), then `npm run record`.
-//   SITE=http://127.0.0.1:4323  CHROMIUM=/path/to/chrome  (both optional)
+//   SITE=http://127.0.0.1:4323/demo/  CHROMIUM=/path/to/chrome  (both optional)
 
 import { chromium } from "playwright";
 import { mkdir, rm, writeFile } from "node:fs/promises";
@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const OUT = join(here, "out");
-const SITE = process.env.SITE ?? "http://127.0.0.1:4323/";
+const SITE = process.env.SITE ?? "http://127.0.0.1:4323/demo/";
 const FPS = 30;
 const W = 1280;
 const H = 800;

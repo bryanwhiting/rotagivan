@@ -1,0 +1,49 @@
+---
+// The home page's working HUD wheel. The main wheel is rendered here so it is
+// on screen before any script runs; src/scripts/wheel.ts takes over from there.
+import { intro, root, sectorPath, tilePosition } from "../scripts/wheel-data";
+---
+
+<div class="hud" data-hud>
+  <div
+    class="hud-wheel"
+    data-wheel
+    role="group"
+    aria-label="Rota wheel demo. Choose a tile, or press 1 to 8. Escape goes back."
+  >
+    <svg class="hud-plate" viewBox="0 0 400 400" aria-hidden="true">
+      <g data-sectors>
+        {root.map((_, i) => <path d={sectorPath(i, root.length)} data-i={i} />)}
+      </g>
+    </svg>
+    <div data-tiles>
+      {
+        root.map((tile, i) => (
+          <button type="button" class="hud-tile" data-i={i} aria-pressed="false" style={tilePosition(i, root.length)}>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d={tile.icon} />
+            </svg>
+            <span>{tile.label}</span>
+          </button>
+        ))
+      }
+    </div>
+    <button type="button" class="hud-hub" data-hub aria-label="Rota: reset the demo">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M35 8 16 35h15l-3 21 21-29H34z"></path></svg>
+      <span data-hub-label>Rota</span>
+    </button>
+  </div>
+  <div class="hud-readout">
+    <div class="hud-readout-text" role="status" aria-live="polite" aria-atomic="true">
+      <p class="hud-readout-title"><span data-title>{intro.title}</span><span class="tag" data-paid hidden>Paid</span></p>
+      <p data-body>{intro.body}</p>
+      <p class="hud-result" data-result></p>
+    </div>
+    <div class="hud-screen" data-screen hidden aria-hidden="true"><i data-frame></i></div>
+  </div>
+  <p class="hud-note">A simulation in your browser. Nothing opens on your Mac.</p>
+</div>
+
+<script>
+  import "../scripts/wheel";
+</script>

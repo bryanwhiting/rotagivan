@@ -1,6 +1,10 @@
 # Rota website
 
-Astro static marketing site for Cloudflare Workers Static Assets, styled after the app's settings window (system font, light and dark, teal accent). Pages: home (hero, browser-only HUD demo, six feature cards, download block), download (direct DMG link from `/latest.json`, three install steps, checksum), pricing (Voice mode checkout), purchase success, and a custom 404.
+Astro static marketing site for Cloudflare Workers Static Assets. Pages: home, download (direct DMG link from `/latest.json`, three install steps, checksum), pricing (Voice mode checkout), purchase success, and a custom 404.
+
+The home page opens on a dark petrol "stage" with a working HUD wheel (`src/components/Wheel.astro`, `src/scripts/wheel.ts`, tiles and copy in `src/scripts/wheel-data.ts`). Tiles respond to the pointer's direction, a click, or keys 1 to 8 while the pointer or focus is on the wheel; group tiles open a nested wheel and Escape goes back. Below it: how it works, the tour video, what else is in the download, a privacy note and the download block. Headings use Bricolage Grotesque (self-hosted through `@fontsource-variable`); body text is the system font. The stage looks the same in light and dark; the rest of the page follows the system appearance.
+
+`/demo/` (not linked, noindex) keeps the earlier fake-desktop demo (`src/components/Demo.astro`) because `video/record.mjs` records the tour from it.
 
 ## Local preview
 
@@ -17,8 +21,6 @@ npm run check
 npm run build
 npm run deploy:check
 ```
-
-The demo HUD has eight commands, scoped keyboard shortcuts (1–8 and Escape), reset, and a four-step workflow tour. Manual selection, stopping, and switching away from the tab cancel the tour. The demo uses no microphone and controls no native app. Motion respects `prefers-reduced-motion`.
 
 Download links point at `/download/latest` in the HTML and switch to the DMG URL from `/latest.json` once it loads (`src/scripts/latest.ts` shares one request per page). The download page hides the right-click › Open step when the manifest reports `notarized: true`. The Voice mode checkout posts to the Worker's `/api/checkout`; until Stripe is configured it shows "purchases open soon".
 

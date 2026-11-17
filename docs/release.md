@@ -114,14 +114,12 @@ creates their DNS records.
   Development builds (`Rota/build`, or anything not identified as
   `local.rota`) never check for updates.
 
-## Later: Apple Developer ID
+## Apple Developer ID
 
-Nothing above changes except signing. Export the Developer ID identity the same
-way (`scripts/ci-secrets.sh` only handles a single identity; export the second
-one from Keychain Access and set `SIGNING_P12`/`SIGNING_P12_PASSWORD` by hand or
-add a second pair of secrets), then set `DEVELOPER_ID` and `NOTARY_PROFILE` in
-the Release workflow's *Package and publish* step; `scripts/release.sh`
-re-signs with hardened runtime, notarizes and staples. Because the designated
-requirement then names a different certificate, the first Developer ID build
-cannot be installed by the in-app updater over a development-signed copy and
-needs one manual download plus a fresh Accessibility grant.
+See [developer-id.md](developer-id.md). Once `scripts/developer-id-setup.sh
+secrets` has stored the Developer ID identity and the notary key, the Release
+workflow re-signs with hardened runtime, notarizes and staples; without those
+secrets it keeps the development signature. Because the designated requirement
+then names a different certificate, the first Developer ID build cannot be
+installed by the in-app updater over a development-signed copy and needs one
+manual download plus a fresh Accessibility grant.

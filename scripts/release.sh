@@ -16,8 +16,11 @@
 #   signature from build.sh. Gatekeeper blocks such downloads on first launch
 #   (System Settings -> Privacy & Security -> Open Anyway is needed once).
 #   DEVELOPER_ID="Developer ID Application: Name (TEAMID)" re-signs a copy with
-#   hardened runtime + secure timestamp. NOTARY_PROFILE=<profile> (created
-#   with `xcrun notarytool store-credentials`) also notarizes and staples.
+#   hardened runtime + secure timestamp. Add notary credentials to also
+#   notarize and staple: NOTARY_PROFILE=<keychain profile> (created with
+#   `xcrun notarytool store-credentials`), or an App Store Connect API key as
+#   NOTARY_KEY=<AuthKey.p8 path> NOTARY_KEY_ID=… NOTARY_ISSUER=… (what CI uses).
+#   scripts/developer-id-setup.sh sets all of this up; see docs/developer-id.md.
 #
 # Credentials: Cloudflare values come from the environment or ~/.env through
 # website/scripts/cloudflare.mjs; they are never printed.
@@ -67,9 +70,25 @@ staged="$out/stage/Rota.app"
 ditto "$app" "$staged"
 
 signing=development notarized=false
+notary_auth=()
+if [[ -n ${NOTARY_PROFILE:-} ]]; then
+  notary_auth=(--keychain-profile "$NOTARY_PROFILE")
+elif [[ -n ${NOTARY_KEY:-} ]]; then
+  [[ -f $NOTARY_KEY ]] || die "NOTARY_KEY is not a file: $NOTARY_KEY"
+  notary_auth=(--key "$NOTARY_KEY" --key-id "${NOTARY_KEY_ID:?set NOTARY_KEY_ID}" --issuer "${NOTARY_ISSUER:?set NOTARY_ISSUER}")
+fi
+if (( ${#notary_auth} )) && [[ -z ${DEVELOPER_ID:-} ]]; then
+  die "notary credentials are set but DEVELOPER_ID is not; Apple only notarizes Developer ID signed code"
+fi
 notarize() {
-  xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --wait --timeout 30m | tee "$out/notary-${1:t}.log"
-  grep -q "status: Accepted" "$out/notary-${1:t}.log" || die "notarization of ${1:t} was not accepted (see $out/notary-${1:t}.log)"
+  local log="$out/notary-${1:t}.log" id
+  xcrun notarytool submit "$1" "${notary_auth[@]}" --wait --timeout 30m | tee "$log"
+  if ! grep -q "status: Accepted" "$log"; then
+    # Apple's log names each rejected file and why (unsigned code, no hardened runtime, ...).
+    id=$(sed -n 's/^ *id: //p' "$log" | head -1)
+    [[ -n $id ]] && xcrun notarytool log "$id" "${notary_auth[@]}" >&2 || true
+    die "notarization of ${1:t} was not accepted (see $log)"
+  fi
 }
 if [[ -n ${DEVELOPER_ID:-} ]]; then
   step "Signing with Developer ID"
@@ -79,12 +98,13 @@ if [[ -n ${DEVELOPER_ID:-} ]]; then
   codesign --force --timestamp --options runtime --entitlements "$repo/Rota/Release.entitlements" \
     --sign "$DEVELOPER_ID" "$staged"
   signing=developer-id
-  if [[ -n ${NOTARY_PROFILE:-} ]]; then
+  if (( ${#notary_auth} )); then
     step "Notarizing the app"
     ditto -c -k --keepParent "$staged" "$out/notarize-app.zip"
     notarize "$out/notarize-app.zip"
     xcrun stapler staple "$staged"
     rm -f "$out/notarize-app.zip"
+    spctl --assess --type execute -vv "$staged"
   fi
 fi
 codesign --verify --deep --strict "$staged"
@@ -97,7 +117,7 @@ ln -s /Applications "$out/dmg/Applications"
 hdiutil create -quiet -volname "Rota $version" -srcfolder "$out/dmg" -fs HFS+ -format UDZO -ov "$dmg"
 if [[ $signing == developer-id ]]; then
   codesign --force --timestamp --sign "$DEVELOPER_ID" "$dmg"
-  if [[ -n ${NOTARY_PROFILE:-} ]]; then
+  if (( ${#notary_auth} )); then
     step "Notarizing the disk image"
     notarize "$dmg"
     xcrun stapler staple "$dmg"
@@ -139,6 +159,8 @@ cat "$out/latest.json"
 
 if [[ $signing == development ]]; then
   echo "note: signed with the local development identity, not Developer ID; Gatekeeper will block the first launch of downloaded copies." >&2
+elif [[ $notarized == false ]]; then
+  echo "note: Developer ID signed but not notarized (no notary credentials); Gatekeeper will still block downloaded copies." >&2
 fi
 (( publish )) || { step "Packaged (not published): $out"; exit 0; }
 

@@ -51,20 +51,18 @@ reports that it cannot verify the app. The user must click **Open Anyway** in
 System Settings → Privacy & Security once. The download page explains this
 step and hides it automatically when `latest.json` says `notarized: true`.
 
-To ship a normal "download and open" app:
+To ship a normal "download and open" app, follow
+[developer-id.md](developer-id.md): `scripts/developer-id-setup.sh` creates the
+Developer ID certificate request, imports the certificate, saves the notary
+credentials and sets the CI secrets. `scripts/release.sh` then re-signs a
+*copy* of the app with hardened runtime, a secure timestamp and
+`Rota/Release.entitlements` (microphone and Apple Events), notarizes and
+staples the app and the DMG, and checks both with `spctl`. Local `build.sh`
+builds keep the development identity.
 
-1. Join the Apple Developer Program, then create a **Developer ID Application**
-   certificate and install it in the login Keychain.
-2. `xcrun notarytool store-credentials rota-notary --apple-id … --team-id … --password <app-specific password>`
-3. `DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" NOTARY_PROFILE=rota-notary scripts/release.sh`
-
-The script re-signs a *copy* of the app with hardened runtime, a secure
-timestamp and `Rota/Release.entitlements` (microphone and Apple Events).
-It then notarizes and staples the app and the DMG, and checks the DMG with
-`spctl`. Local `build.sh` builds keep the development identity. A Developer
-ID build has a different designated requirement, so its first launch needs a
-new Accessibility grant. Test the hardened-runtime build (voice, Chrome
-automation, the Rust search dylib) before publishing it.
+`scripts/test-install.sh` rehearses a customer install of any DMG (quarantine,
+checksum, mount, copy, signature, Gatekeeper verdict) without launching the
+app or touching `/Applications`.
 
 ## Official references
 

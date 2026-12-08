@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import CryptoKit
 import Foundation
+import os
 import Security
 
 /// The release manifest published by scripts/release.sh at
@@ -362,18 +363,30 @@ final class UpdateChecker: ObservableObject {
         return URLSession(configuration: configuration)
     }()
 
+    /// `log show --predicate 'subsystem == "local.rota" && category == "update"'`
+    private let log = Logger(subsystem: "local.rota", category: "update")
+    private var requestObserver: NSObjectProtocol?
+
     /// Schedules the automatic checks. Safe to call more than once.
     func start() {
-        guard timer == nil, automaticChecksAllowed else { return }
+        guard timer == nil else { return }
+        guard automaticChecksAllowed else {
+            log.info("Update checks off for \(Bundle.main.bundleURL.path, privacy: .public)")
+            return
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.checkIfDue() }
         // Hourly wake-ups; a network request happens only when a day has passed.
         timer = Timer.scheduledTimer(withTimeInterval: 60 * 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkIfDue() }
         }
-        DistributedNotificationCenter.default().addObserver(forName: Self.checkRequest, object: nil, queue: .main) { [weak self] note in
+        requestObserver = DistributedNotificationCenter.default().addObserver(forName: Self.checkRequest, object: nil, queue: .main) { [weak self] note in
             let install = (note.userInfo?["install"] as? String) == "1"
-            Task { @MainActor in await self?.check(userInitiated: true, requested: true, installWithoutPrompt: install) }
+            Task { @MainActor in
+                self?.log.notice("Update check requested (install without prompt: \(install, privacy: .public))")
+                await self?.check(userInitiated: true, requested: true, installWithoutPrompt: install)
+            }
         }
+        log.notice("Update checks scheduled for \(AppVersion.version, privacy: .public) (\(AppVersion.build, privacy: .public))")
     }
 
     /// "Check for Updates…": always reports the outcome.
@@ -398,7 +411,7 @@ final class UpdateChecker: ObservableObject {
     /// menu. It ignores "Skip This Version" like a manual check but stays
     /// silent when there is nothing to do.
     private func check(userInitiated: Bool, requested: Bool = false, installWithoutPrompt: Bool = false) async {
-        guard !checking else { return }
+        guard !checking else { log.notice("Update check skipped: one is already running"); return }
         checking = true
         defer { checking = false }
         let reportOutcome = userInitiated && !requested
@@ -406,6 +419,7 @@ final class UpdateChecker: ObservableObject {
         do {
             manifest = try await fetchManifest()
         } catch {
+            log.error("Update check failed: \(error.localizedDescription, privacy: .public)")
             // Automatic checks fail silently and retry on the next hourly wake-up.
             if reportOutcome { report("Couldn't check for updates", "Rota couldn't reach rotahud.com. Check your connection and try again.") }
             return
@@ -415,6 +429,7 @@ final class UpdateChecker: ObservableObject {
                                            skippedIdentity: defaults.string(forKey: skippedKey),
                                            userInitiated: userInitiated, os: ProcessInfo.processInfo.operatingSystemVersion)
         available = decision == .prompt || decision == .skipped ? manifest : nil
+        log.notice("Update check: latest \(manifest.identity, privacy: .public), this copy \(AppVersion.version, privacy: .public) (\(AppVersion.build, privacy: .public)): \(String(describing: decision), privacy: .public)")
         switch decision {
         case .upToDate:
             if reportOutcome { report("You're up to date", "Rota \(AppVersion.version) (\(AppVersion.build)) is the latest version.") }
@@ -490,10 +505,13 @@ final class UpdateChecker: ObservableObject {
 
     private func install(_ plan: UpdateInstall.Plan, manifest: ReleaseManifest) async {
         do {
+            log.notice("Installing \(manifest.identity, privacy: .public) from \(plan.archive.absoluteString, privacy: .public)")
             let staged = try await UpdateInstall.stage(plan, manifest: manifest, session: downloadSession)
             try UpdateInstall.scheduleSwap(staged: staged.app, stagingDirectory: staged.directory, target: Bundle.main.bundleURL)
+            log.notice("Update verified; quitting so the swap can run")
             NSApp.terminate(nil)
         } catch {
+            log.error("Update install failed: \(error.localizedDescription, privacy: .public)")
             let alert = NSAlert()
             alert.messageText = "Couldn't install Rota \(manifest.version)"
             alert.informativeText = "\(error.localizedDescription)\n\nYou can download it from rotahud.com instead."

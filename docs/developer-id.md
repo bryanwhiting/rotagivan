@@ -13,6 +13,14 @@ Program membership:
 A self-signed certificate such as "Rotagivan Development" can never pass
 Gatekeeper on someone else's Mac, whatever the signing options.
 
+It also makes every update ask for the login Keychain password. A signature
+without an Apple team ID gives Rota's Keychain item (`local.rota.settings.v1`,
+the key for the encrypted settings) a partition bound to the exact build's code
+hash (`cdhash:…`), so each new build has to be approved once with **Always
+Allow**. A Developer ID signature binds the item to the team instead
+(`teamid:…`), and updates read it silently. After the first Developer ID
+install, approve once more and the prompts stop.
+
 Everything except the Apple account steps is scripted in
 `scripts/developer-id-setup.sh`. `scripts/developer-id-setup.sh status` shows
 what is done and what is left.

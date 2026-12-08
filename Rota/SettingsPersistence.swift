@@ -55,9 +55,14 @@ enum SettingsPersistence {
             } catch {
                 Logger(subsystem: "local.rota", category: "settings")
                     .error("Settings bootstrap failed (interactive: \(interactive)): \(String(describing: error), privacy: .public)")
+                // A new build signed without an Apple team ID cannot read the key
+                // silently: macOS binds the item to the previous build's code hash.
+                // Let macOS ask first; its prompt offers Always Allow. Rota's own
+                // alert only appears if that fails too.
+                if !interactive { interactive = true; continue }
                 let alert = NSAlert()
                 alert.messageText = "Unlock your saved settings"
-                alert.informativeText = "Rota could not open its encrypted settings. Unlock your login Keychain, allow access if macOS asks, and retry. Your saved data will not be replaced."
+                alert.informativeText = "Rota could not open its encrypted settings. Unlock your login Keychain, choose Always Allow when macOS asks, and retry. Your saved data will not be replaced."
                 alert.addButton(withTitle: "Unlock & retry")
                 alert.addButton(withTitle: "Quit")
                 if alert.runModal() != .alertFirstButtonReturn { exit(0) }

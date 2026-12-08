@@ -80,14 +80,23 @@ wait_for_install() { # seconds
 # 1. Ask the running app to update itself (Rota 1.1.250 and later listen for this).
 if [[ $mode == auto && -n $have_version ]] && running_installed && newer "$have_version 999999" "1.1.249 999999"; then
   step "Asking the running Rota to install $version ($build) with its updater"
+  last_check() { /usr/bin/defaults read local.rota update.lastCheck 2>/dev/null || true; }
+  checked_before=$(last_check)
   /usr/bin/osascript -l JavaScript -e 'ObjC.import("Foundation");
     $.NSDistributedNotificationCenter.defaultCenter.postNotificationNameObjectUserInfoDeliverImmediately(
       "local.rota.checkForUpdates", $(), $({ install: "1" }), true)' >/dev/null
-  if wait_for_install 180; then
+  # Every check records update.lastCheck once it has fetched latest.json. No
+  # change within 20 s means the app is not listening (for example, it is
+  # waiting at a Keychain prompt), so do not wait out the full install timeout.
+  responded=0
+  for _ in {1..20}; do [[ $(last_check) != "$checked_before" ]] && { responded=1; break; }; /bin/sleep 1; done
+  if (( responded )) && wait_for_install 180; then
     print -- "Rota's in-app updater installed and reopened $version ($build)."
     mode=done
+  elif (( responded )); then
+    print -- "The app checked but did not finish updating within 3 minutes (an alert may be waiting in Rota); installing directly."
   else
-    print -- "The app did not finish updating within 3 minutes (an alert may be waiting in Rota); installing directly."
+    print -- "The running Rota did not respond (it may be waiting at a prompt); installing directly."
   fi
 fi
 
@@ -145,3 +154,8 @@ step "Installed"
 print -- "Bundle:  $installed: $(plist "$installed" CFBundleShortVersionString) ($(plist "$installed" CFBundleVersion)), commit $(plist "$installed" RotaGitCommit | cut -c1-9)"
 print -- "Running: $(/usr/bin/pgrep -fl "^$installed/Contents/MacOS/Rota" | head -1 || echo 'not running')"
 /usr/bin/codesign -dvv "$installed" 2>&1 | grep -E '^(Authority|TeamIdentifier)=' | head -2 | sed 's/^/Signed:  /'
+if [[ $signing == development ]]; then
+  print -- "note: a development-signed update cannot read Rota's Keychain key silently (macOS ties it to each"
+  print -- "      build's code hash). When macOS asks about \"local.rota.settings.v1\", enter your login password"
+  print -- "      and choose Always Allow. Developer ID releases do not ask (docs/developer-id.md)."
+fi

@@ -133,6 +133,14 @@ developer's own updates go through the code customers run.
 Copies running from `Rota/build/` never check automatically and are never
 replaced in place.
 
+While releases are development-signed, each updated build asks once for the
+login Keychain password when it first opens its encrypted settings (macOS binds
+the key to each build's code hash; see docs/developer-id.md). Choose **Always
+Allow**. Until that prompt is answered the app is not running, so a nudge from
+`install-release.sh` goes unanswered and the script installs directly after
+20 seconds. The updater logs to
+`log show --predicate 'subsystem == "local.rota" && category == "update"'`.
+
 The one-time move from development signing to Developer ID cannot go in
 place: the new signer does not satisfy the running copy's requirement, and
 macOS asks for Accessibility again. When `latest.json` says

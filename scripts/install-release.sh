@@ -58,7 +58,7 @@ version=$(field version) build=$(field build) zip_url=$(field zip.url) zip_sha=$
 
 have_version=$(plist "$installed" CFBundleShortVersionString) have_build=$(plist "$installed" CFBundleVersion)
 print -- "Published: Rota $version ($build), signing: ${signing:-unknown}"
-print -- "Installed: ${have_version:+Rota $have_version ($have_build)}${have_version:-none} at $installed"
+if [[ -n $have_version ]]; then print -- "Installed: Rota $have_version ($have_build) at $installed"; else print -- "Installed: none at $installed"; fi
 if [[ -n $have_version ]] && ! newer "$version $build" "$have_version $have_build"; then
   print -- "Already up to date."
   if [[ $mode != check ]] && ! running_installed; then /usr/bin/open "$installed"; print -- "Opened $installed"; fi
@@ -144,4 +144,4 @@ fi
 step "Installed"
 print -- "Bundle:  $installed: $(plist "$installed" CFBundleShortVersionString) ($(plist "$installed" CFBundleVersion)), commit $(plist "$installed" RotaGitCommit | cut -c1-9)"
 print -- "Running: $(/usr/bin/pgrep -fl "^$installed/Contents/MacOS/Rota" | head -1 || echo 'not running')"
-/usr/bin/codesign -dv "$installed" 2>&1 | grep -E '^(Authority|TeamIdentifier)=' | head -2 | sed 's/^/Signed:  /'
+/usr/bin/codesign -dvv "$installed" 2>&1 | grep -E '^(Authority|TeamIdentifier)=' | head -2 | sed 's/^/Signed:  /'

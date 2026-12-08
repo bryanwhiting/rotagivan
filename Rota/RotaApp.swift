@@ -133,6 +133,7 @@ struct RotaApp: App {
 struct NavigatorPanel: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject var hid: NavigatorHIDManager
+    @ObservedObject private var updates = UpdateChecker.shared
     @Environment(\.openWindow) private var openWindow
     @State private var editingProfileID: UInt32 = 1
     @State private var trusted = AXIsProcessTrusted()
@@ -245,8 +246,15 @@ struct NavigatorPanel: View {
                     NSApp.activate(ignoringOtherApps: true)
                 }.buttonStyle(.rotaLink)
                 Button("About…") { showRotaAboutPanel() }.buttonStyle(.rotaLink)
-                Button("Updates…") { UpdateChecker.shared.checkNow() }.buttonStyle(.rotaLink)
-                    .help("Check for Updates")
+                if let release = updates.available {
+                    Button("Update to \(release.version)…") { UpdateChecker.shared.checkNow() }
+                        .buttonStyle(.rotaLink).fontWeight(.semibold)
+                        .help("Rota \(release.version) (\(release.build)) is available")
+                        .accessibilityIdentifier("menu-update-available")
+                } else {
+                    Button("Updates…") { UpdateChecker.shared.checkNow() }.buttonStyle(.rotaLink)
+                        .help("Check for Updates")
+                }
                 Spacer()
                 if store.settings.enabled {
                     Button("Reconnect") { trusted = AXIsProcessTrusted(); hid.stop(); hid.start() }

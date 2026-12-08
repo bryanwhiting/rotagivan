@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CryptoKit
 import Foundation
 import Security
@@ -320,7 +321,7 @@ enum UpdateInstall {
 /// about once a day, and offers to download it. State is machine-local
 /// (UserDefaults.standard), never part of synced settings.
 @MainActor
-final class UpdateChecker {
+final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
     static let manifestURL = URL(string: "https://rotahud.com/latest.json")!
     static let downloadPageURL = URL(string: "https://rotahud.com/download/")!
@@ -331,6 +332,11 @@ final class UpdateChecker {
     /// exactly as when the user clicks Install. Any local process could post
     /// it, which at worst installs the newest verified release early.
     static let checkRequest = Notification.Name("local.rota.checkForUpdates")
+
+    /// The newest release when it is newer than this copy (known from the
+    /// last successful check), so the menu-bar panel can offer it after
+    /// "Later" or "Skip This Version".
+    @Published private(set) var available: ReleaseManifest?
 
     private let defaults = UserDefaults.standard
     private let skippedKey = "update.skippedVersion"
@@ -408,6 +414,7 @@ final class UpdateChecker {
         let decision = UpdatePolicy.decide(manifest, localVersion: AppVersion.version, localBuild: AppVersion.build,
                                            skippedIdentity: defaults.string(forKey: skippedKey),
                                            userInitiated: userInitiated, os: ProcessInfo.processInfo.operatingSystemVersion)
+        available = decision == .prompt || decision == .skipped ? manifest : nil
         switch decision {
         case .upToDate:
             if reportOutcome { report("You're up to date", "Rota \(AppVersion.version) (\(AppVersion.build)) is the latest version.") }

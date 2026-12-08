@@ -67,6 +67,28 @@ import Foundation
             precondition(UpdateInstall.plan(for: m, manifestURL: base) == nil, "rejected: \(bad)")
         }
 
+        // Release notes and signing travel in the manifest; both are optional.
+        precondition(manifest.notes == nil && manifest.signing == nil)
+        let noted = try JSONDecoder().decode(ReleaseManifest.self, from: Data(#"{"version":"1.1.251","build":"253","url":"/a.dmg","signing":"developer-id","notes":["Faster HUD"," ","Fix sync"]}"#.utf8))
+        precondition(noted.signing == "developer-id")
+        precondition(UpdatePolicy.notesSummary(noted.notes) == "• Faster HUD\n• Fix sync", "blank lines dropped")
+        precondition(UpdatePolicy.notesSummary(nil) == nil && UpdatePolicy.notesSummary(["  "]) == nil)
+        let many = UpdatePolicy.notesSummary((1...10).map { "Change \($0)" }, limit: 3)!
+        precondition(many.hasPrefix("• Change 1\n• Change 2\n• Change 3\n") && many.hasSuffix("…and 7 more at rotahud.com/changelog"))
+
+        // Moving from the development signature to Developer ID is a one-time manual install.
+        precondition(UpdatePolicy.needsManualInstall(releaseSigning: "developer-id", runningIsDeveloperID: false))
+        precondition(!UpdatePolicy.needsManualInstall(releaseSigning: "developer-id", runningIsDeveloperID: true))
+        precondition(!UpdatePolicy.needsManualInstall(releaseSigning: "development", runningIsDeveloperID: false))
+        precondition(!UpdatePolicy.needsManualInstall(releaseSigning: nil, runningIsDeveloperID: false))
+        // This test binary is signed ad hoc or with the development identity, never Developer ID.
+        precondition(!UpdateInstall.runningIsDeveloperIDSigned())
+
+        // A copy run from the repository's build folder is never treated as the installed release.
+        precondition(UpdatePolicy.isDevelopmentCopy(URL(fileURLWithPath: "/Users/me/src/rotagivan/Rota/build/Rota.app")))
+        precondition(!UpdatePolicy.isDevelopmentCopy(URL(fileURLWithPath: "/Applications/Rota.app")))
+        precondition(!UpdatePolicy.isDevelopmentCopy(URL(fileURLWithPath: "/Users/me/Applications/Rota.app")))
+
         // Replacing in place needs a writable .app bundle outside mounted volumes.
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("UpdateCheckerTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)

@@ -1,8 +1,15 @@
 name: Release
 
-# Builds, signs and publishes Rota when a release tag is pushed
-# (scripts/tag-release.sh). A manual run packages the current commit and only
-# publishes when asked. Secrets are set once with scripts/ci-secrets.sh.
+# Builds Rota with Developer ID, notarizes and staples it, publishes it to
+# rotahud.com and creates the GitHub release, when scripts/tag-release.sh pushes
+# a v* tag. Needs the DEVELOPER_ID_* and NOTARY_* secrets
+# (scripts/developer-id-setup.sh secrets, docs/developer-id.md). Until those
+# exist, releases are built and published on the developer's Mac by
+# scripts/tag-release.sh itself (the development signing key cannot leave that
+# Mac), and this workflow only notes that it was skipped.
+#
+# A manual run packages and notarizes the current commit; tick "publish" to
+# also upload it.
 on:
   push:
     tags: ["v*"]
@@ -21,7 +28,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      developer-id: ${{ steps.check.outputs.developer-id }}
+    steps:
+      - id: check
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+        run: |
+          if [[ -n "$DEVELOPER_ID_P12" ]]; then
+            echo "developer-id=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "developer-id=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No Developer ID secrets: ${GITHUB_REF_NAME} is built and published by scripts/tag-release.sh on the developer's Mac."
+          fi
+
   release:
+    needs: gate
+    if: needs.gate.outputs.developer-id == 'true'
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -29,8 +54,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Keychain path
-        run: echo "KEYCHAIN=$RUNNER_TEMP/rota-release.keychain-db" >> "$GITHUB_ENV"
+      - name: Fetch the annotated tag (release notes)
+        if: github.ref_type == 'tag'
+        run: git fetch --no-tags --force origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
 
       - uses: actions/setup-node@v4
         with:
@@ -45,36 +71,6 @@ jobs:
           rustc --version
           node --version
 
-      - name: Import the signing identity
-        env:
-          SIGNING_P12: ${{ secrets.SIGNING_P12 }}
-          SIGNING_P12_PASSWORD: ${{ secrets.SIGNING_P12_PASSWORD }}
-          SIGNING_CERTIFICATE_PEM: ${{ secrets.SIGNING_CERTIFICATE_PEM }}
-        run: |
-          set -euo pipefail
-          umask 077
-          [[ -n "$SIGNING_P12" && -n "$SIGNING_CERTIFICATE_PEM" ]] || { echo "Missing signing secrets; run scripts/ci-secrets.sh" >&2; exit 1; }
-          p12="$RUNNER_TEMP/identity.p12"
-          printf '%s' "$SIGNING_P12" | base64 --decode > "$p12"
-          keychain_password=$(openssl rand -hex 24)
-          security create-keychain -p "$keychain_password" "$KEYCHAIN"
-          security set-keychain-settings -lut 7200 "$KEYCHAIN"
-          security unlock-keychain -p "$keychain_password" "$KEYCHAIN"
-          security import "$p12" -k "$KEYCHAIN" -f pkcs12 -P "$SIGNING_P12_PASSWORD" \
-            -T /usr/bin/codesign -T /usr/bin/security
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$KEYCHAIN" >/dev/null
-          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
-          rm -f "$p12"
-          mkdir -p Rota/.signing
-          printf '%s\n' "$SIGNING_CERTIFICATE_PEM" > Rota/.signing/certificate.pem
-          # build.sh requires a *valid* identity; a self-signed certificate is valid only once trusted.
-          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain Rota/.signing/certificate.pem
-          security find-identity -v -p codesigning "$KEYCHAIN" | sed 's/[0-9A-F]\{40\}/<fingerprint>/'
-
-      # Optional: with the Developer ID secrets (scripts/developer-id-setup.sh secrets)
-      # the release is re-signed with Developer ID, notarized and stapled, so
-      # downloads open without a Gatekeeper warning. Without them the release
-      # keeps the development signature, as before.
       - name: Import the Developer ID identity
         env:
           DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
@@ -86,10 +82,6 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          if [[ -z "$DEVELOPER_ID_P12" ]]; then
-            echo "No Developer ID secrets: this release keeps the development signature and is not notarized."
-            exit 0
-          fi
           [[ -n "$DEVELOPER_ID_NAME" && -n "$NOTARY_KEY_P8" && -n "$NOTARY_KEY_ID" && -n "$NOTARY_ISSUER_ID" ]] \
             || { echo "Developer ID secrets are incomplete; run scripts/developer-id-setup.sh secrets" >&2; exit 1; }
           keychain="$RUNNER_TEMP/rota-developer-id.keychain-db"
@@ -110,6 +102,7 @@ jobs:
           {
             echo "DEVELOPER_ID_KEYCHAIN=$keychain"
             echo "DEVELOPER_ID=$DEVELOPER_ID_NAME"
+            echo "ROTA_SIGN_IDENTITY=$DEVELOPER_ID_NAME"
             echo "NOTARY_KEY=$RUNNER_TEMP/notary-key.p8"
             echo "NOTARY_KEY_ID=$NOTARY_KEY_ID"
             echo "NOTARY_ISSUER=$NOTARY_ISSUER_ID"
@@ -119,6 +112,7 @@ jobs:
         run: zsh Rota/build.sh
 
       - name: Check the tag against the app version
+        id: app
         run: |
           set -euo pipefail
           version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Rota/build/Rota.app/Contents/Info.plist)
@@ -131,33 +125,28 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "build=$build" >> "$GITHUB_OUTPUT"
-        id: app
 
       - name: Install website tooling (wrangler)
         run: npm ci --prefix website
 
-      - name: Package and publish
+      - name: Sign, notarize, package and publish
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
           if [[ $PUBLISH == true ]]; then
-            [[ -n "$CLOUDFLARE_API_TOKEN" && -n "$CLOUDFLARE_ACCOUNT_ID" ]] || { echo "Missing Cloudflare secrets; run scripts/ci-secrets.sh" >&2; exit 1; }
+            [[ -n "$CLOUDFLARE_API_TOKEN" && -n "$CLOUDFLARE_ACCOUNT_ID" ]] || { echo "Missing Cloudflare secrets" >&2; exit 1; }
             zsh scripts/release.sh --skip-build
           else
             zsh scripts/release.sh --skip-build --no-publish
           fi
 
-      - name: Rehearse the customer install
+      - name: Rehearse the customer install (Gatekeeper must accept it)
         run: |
           set -euo pipefail
           dmg=$(ls release/*/Rota-*.dmg | head -1)
-          if [[ -n "${DEVELOPER_ID:-}" ]]; then
-            zsh scripts/test-install.sh --rounds 1 --require-gatekeeper "$dmg"
-          else
-            zsh scripts/test-install.sh --rounds 1 "$dmg"
-          fi
+          zsh scripts/test-install.sh --rounds 1 --require-gatekeeper "$dmg"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -175,13 +164,13 @@ jobs:
         run: |
           set -euo pipefail
           out=$(ls -d release/*/ | head -1)
-          notes="Rota ${{ steps.app.outputs.version }} (build ${{ steps.app.outputs.build }}). Download: https://rotahud.com/download/latest"
+          body=$(git tag -l --format='%(contents:body)' "$GITHUB_REF_NAME")
+          notes=$(printf '%s\n\nDownload: https://rotahud.com/download/latest\n' "${body:-Rota ${{ steps.app.outputs.version }} (build ${{ steps.app.outputs.build }}).}")
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "Rota ${{ steps.app.outputs.version }}" --notes "$notes" \
             "$out"Rota-*.dmg "$out"Rota-*.zip "$out"latest.json
 
       - name: Remove the signing identity
         if: always()
         run: |
-          security delete-keychain "$KEYCHAIN" 2>/dev/null || true
           [[ -n "${DEVELOPER_ID_KEYCHAIN:-}" ]] && security delete-keychain "$DEVELOPER_ID_KEYCHAIN" 2>/dev/null || true
-          rm -rf Rota/.signing "$RUNNER_TEMP/notary-key.p8"
+          rm -f "$RUNNER_TEMP/notary-key.p8"

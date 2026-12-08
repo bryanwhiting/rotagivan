@@ -17,6 +17,13 @@ Everything except the Apple account steps is scripted in
 `scripts/developer-id-setup.sh`. `scripts/developer-id-setup.sh status` shows
 what is done and what is left.
 
+**Xcode is not needed.** Rota builds with the Command Line Tools (`swiftc`,
+`swift build`, `rustc`, `iconutil`), and they also include `codesign`,
+`notarytool` and `stapler`. The certificate is requested with a signing request
+the script creates, not through Xcode's Accounts pane, and CI builds on GitHub's
+macOS runners, which have Xcode. Installing Xcode needs about 40 GB of free
+disk, and nothing here uses it.
+
 ## 1. Join the Apple Developer Program
 
 Enroll at <https://developer.apple.com/programs/enroll/> (99 USD a year).
@@ -64,28 +71,32 @@ Apple validates the key on the spot. It is saved as the `notarytool` profile
 
 ## 4. Publish a signed release
 
-From this Mac:
+`import` wrote the identity's name to `Rota/.signing/developer-id` (not
+committed), so `Rota/build.sh`, `scripts/dev.sh` and `scripts/release.sh` sign
+with Developer ID from then on, and `release.sh` notarizes with the
+`rota-notary` profile. A release is then the same command as before:
 
 ```sh
-DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" NOTARY_PROFILE=rota-notary scripts/release.sh
+scripts/tag-release.sh
 ```
 
-Or from CI, which is how tagged releases are built:
+Until `secrets` has run, the release is built, notarized and published from
+this Mac. To build releases in CI instead:
 
 ```sh
 scripts/developer-id-setup.sh secrets   # once
-scripts/tag-release.sh
 ```
 
 `secrets` stores `DEVELOPER_ID_P12`, `DEVELOPER_ID_P12_PASSWORD`,
 `DEVELOPER_ID_NAME`, `NOTARY_KEY_P8`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`
-on the GitHub repository. The Release workflow uses them when they exist and
-keeps the development signature when they do not.
+on the GitHub repository. From then on `tag-release.sh` pushes the tag and
+follows the Release workflow, which does the build.
 
 Either way `scripts/release.sh` re-signs a copy of the build with the hardened
 runtime, a secure timestamp and `Rota/Release.entitlements`, notarizes and
-staples the app and the disk image, and sets `"notarized": true` in
-`latest.json`. The download page hides its Open Anyway step when it sees that.
+staples the app and the disk image, and sets `"signing": "developer-id"` and
+`"notarized": true` in `latest.json`. The download page hides its Open Anyway
+step when it sees that.
 
 ## 5. Check it
 
@@ -107,14 +118,19 @@ first-launch dialog should name you as the developer and offer **Open**.
 A Developer ID build has a different code-signing requirement than the
 development builds, so:
 
-- the in-app updater will not install it over a development-signed copy
-  (it only accepts updates signed like the running copy). Those users
-  download it once from the site;
+- the in-app updater cannot install it over a development-signed copy (it
+  only accepts updates signed like the running copy). When `latest.json` says
+  `"signing": "developer-id"`, a development-signed Rota explains this in its
+  update prompt and offers the download instead. On this Mac,
+  `scripts/install-release.sh` (run by `tag-release.sh`) installs it directly
+  and opens the Accessibility pane;
 - macOS treats it as a new app for privacy permissions, so Accessibility and
   Input Monitoring are granted once more. Settings and the sync login carry
   over.
 
-After that first Developer ID install, in-app updates work as before.
+After that first Developer ID install, in-app updates work as before, and
+they keep working across certificate renewals because the requirement pins
+the team, not the certificate.
 
 Before the first public Developer ID release, run the hardened-runtime build
 yourself and try Voice mode (microphone), Chrome tabs (Apple Events) and

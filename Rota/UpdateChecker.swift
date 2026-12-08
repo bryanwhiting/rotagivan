@@ -19,6 +19,10 @@ struct ReleaseManifest: Decodable, Equatable {
     let minimumOS: String?
     /// The zip of the signed bundle; what the in-app installer uses.
     var zip: Archive? = nil
+    /// Short plain-text lines describing the release (scripts/tag-release.sh).
+    var notes: [String]? = nil
+    /// "developer-id" or "development": how the published copy is signed.
+    var signing: String? = nil
 
     /// Stable identity used for "Skip This Version".
     var identity: String { "\(version) (\(build))" }
@@ -80,6 +84,31 @@ enum UpdatePolicy {
         guard UpdateVersion.supports(minimumOS: manifest.minimumOS, current: os) else { return .unsupportedOS }
         if !userInitiated, skippedIdentity == manifest.identity { return .skipped }
         return .prompt
+    }
+
+    /// A copy run from the repository (Rota/build/Rota.app, scripts/dev.sh)
+    /// is not an installed release: it never checks automatically and is
+    /// never replaced in place.
+    static func isDevelopmentCopy(_ bundleURL: URL) -> Bool {
+        bundleURL.standardizedFileURL.path.contains("/Rota/build/")
+    }
+
+    /// The release notes shown in the update prompt: up to `limit` lines as
+    /// bullets, then a pointer to the full changelog.
+    static func notesSummary(_ notes: [String]?, limit: Int = 8) -> String? {
+        let lines = (notes ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return nil }
+        var text = lines.prefix(limit).map { "• \($0)" }.joined(separator: "\n")
+        if lines.count > limit { text += "\n• …and \(lines.count - limit) more at rotahud.com/changelog" }
+        return text
+    }
+
+    /// The first Developer ID release cannot replace a development-signed
+    /// copy in place: the installer only accepts the running copy's own
+    /// signature, and macOS asks for Accessibility again for a new signer.
+    /// That one release is installed from the download instead.
+    static func needsManualInstall(releaseSigning: String?, runningIsDeveloperID: Bool) -> Bool {
+        releaseSigning == "developer-id" && !runningIsDeveloperID
     }
 
     /// Only HTTPS downloads from the manifest's own host are opened.
@@ -196,6 +225,17 @@ enum UpdateInstall {
         return requirement
     }
 
+    /// Whether the running copy is signed with an Apple-issued Developer ID
+    /// certificate (as opposed to the self-signed development identity).
+    static func runningIsDeveloperIDSigned() -> Bool {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return false }
+        var requirement: SecRequirement?
+        let developerID = "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13]"
+        guard SecRequirementCreateWithString(developerID as CFString, [], &requirement) == errSecSuccess, let requirement else { return false }
+        return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
+    }
+
     static func verify(bundle: URL, satisfies requirement: SecRequirement) throws {
         var staticCode: SecStaticCode?
         guard SecStaticCodeCreateWithPath(bundle as CFURL, [], &staticCode) == errSecSuccess, let staticCode else {
@@ -284,6 +324,13 @@ final class UpdateChecker {
     static let shared = UpdateChecker()
     static let manifestURL = URL(string: "https://rotahud.com/latest.json")!
     static let downloadPageURL = URL(string: "https://rotahud.com/download/")!
+    /// Posted by scripts/install-release.sh right after a release is
+    /// published, so the developer's own Mac updates through this same
+    /// updater instead of waiting for the daily check. userInfo
+    /// ["install": "1"] installs without the prompt; the download is verified
+    /// exactly as when the user clicks Install. Any local process could post
+    /// it, which at worst installs the newest verified release early.
+    static let checkRequest = Notification.Name("local.rota.checkForUpdates")
 
     private let defaults = UserDefaults.standard
     private let skippedKey = "update.skippedVersion"
@@ -317,6 +364,10 @@ final class UpdateChecker {
         timer = Timer.scheduledTimer(withTimeInterval: 60 * 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkIfDue() }
         }
+        DistributedNotificationCenter.default().addObserver(forName: Self.checkRequest, object: nil, queue: .main) { [weak self] note in
+            let install = (note.userInfo?["install"] as? String) == "1"
+            Task { @MainActor in await self?.check(userInitiated: true, requested: true, installWithoutPrompt: install) }
+        }
     }
 
     /// "Check for Updates…": always reports the outcome.
@@ -329,6 +380,7 @@ final class UpdateChecker {
         return environment["ROTA_DISABLE_UPDATE_CHECK"] == nil
             && !ProcessInfo.processInfo.arguments.contains("--no-update-check")
             && Bundle.main.bundleIdentifier == "local.rota"
+            && !UpdatePolicy.isDevelopmentCopy(Bundle.main.bundleURL)
     }
 
     private func checkIfDue() {
@@ -336,16 +388,20 @@ final class UpdateChecker {
         Task { await check(userInitiated: false) }
     }
 
-    private func check(userInitiated: Bool) async {
+    /// `requested`: asked for by scripts/install-release.sh rather than the
+    /// menu. It ignores "Skip This Version" like a manual check but stays
+    /// silent when there is nothing to do.
+    private func check(userInitiated: Bool, requested: Bool = false, installWithoutPrompt: Bool = false) async {
         guard !checking else { return }
         checking = true
         defer { checking = false }
+        let reportOutcome = userInitiated && !requested
         let manifest: ReleaseManifest
         do {
             manifest = try await fetchManifest()
         } catch {
             // Automatic checks fail silently and retry on the next hourly wake-up.
-            if userInitiated { report("Couldn't check for updates", "Rota couldn't reach rotahud.com. Check your connection and try again.") }
+            if reportOutcome { report("Couldn't check for updates", "Rota couldn't reach rotahud.com. Check your connection and try again.") }
             return
         }
         defaults.set(Date(), forKey: lastCheckKey)
@@ -354,14 +410,29 @@ final class UpdateChecker {
                                            userInitiated: userInitiated, os: ProcessInfo.processInfo.operatingSystemVersion)
         switch decision {
         case .upToDate:
-            if userInitiated { report("You're up to date", "Rota \(AppVersion.version) (\(AppVersion.build)) is the latest version.") }
+            if reportOutcome { report("You're up to date", "Rota \(AppVersion.version) (\(AppVersion.build)) is the latest version.") }
         case .unsupportedOS:
-            if userInitiated { report("Update requires a newer macOS", "Rota \(manifest.version) requires macOS \(manifest.minimumOS ?? "") or later.") }
+            if reportOutcome { report("Update requires a newer macOS", "Rota \(manifest.version) requires macOS \(manifest.minimumOS ?? "") or later.") }
         case .skipped:
             return
         case .prompt:
-            prompt(manifest)
+            if installWithoutPrompt, let plan = installPlan(for: manifest) {
+                await install(plan, manifest: manifest)
+            } else {
+                prompt(manifest)
+            }
         }
+    }
+
+    /// The in-place install plan, or nil when this copy must be replaced by
+    /// hand (a disk image, a read-only folder, a development copy, or the
+    /// one-time move to a Developer ID signature).
+    private func installPlan(for manifest: ReleaseManifest) -> UpdateInstall.Plan? {
+        guard UpdateInstall.canReplace(bundleURL: Bundle.main.bundleURL),
+              !UpdatePolicy.isDevelopmentCopy(Bundle.main.bundleURL),
+              !UpdatePolicy.needsManualInstall(releaseSigning: manifest.signing,
+                                               runningIsDeveloperID: UpdateInstall.runningIsDeveloperIDSigned()) else { return nil }
+        return UpdateInstall.plan(for: manifest, manifestURL: Self.manifestURL)
     }
 
     private func fetchManifest() async throws -> ReleaseManifest {
@@ -376,13 +447,21 @@ final class UpdateChecker {
     }
 
     private func prompt(_ manifest: ReleaseManifest) {
-        let plan = UpdateInstall.canReplace(bundleURL: Bundle.main.bundleURL)
-            ? UpdateInstall.plan(for: manifest, manifestURL: Self.manifestURL) : nil
+        let plan = installPlan(for: manifest)
+        let signerChanges = UpdatePolicy.needsManualInstall(releaseSigning: manifest.signing,
+                                                            runningIsDeveloperID: UpdateInstall.runningIsDeveloperIDSigned())
         let alert = NSAlert()
         alert.messageText = "Rota \(manifest.version) is available"
-        alert.informativeText = plan != nil
-            ? "You have \(AppVersion.version) (\(AppVersion.build)). Rota downloads the new version, verifies it, replaces this copy and reopens. Your settings and permissions are kept."
-            : "You have \(AppVersion.version) (\(AppVersion.build)). Download the new version, open it, and drag Rota to Applications to replace this one."
+        var text = "You have \(AppVersion.version) (\(AppVersion.build)). "
+        if plan != nil {
+            text += "Rota downloads the new version, verifies it, replaces this copy and reopens. Your settings and permissions are kept."
+        } else if signerChanges {
+            text += "Rota is now signed by a verified developer and notarized by Apple. Because the signature changes, install this one update by hand: download it, open the disk image and drag Rota to Applications, replacing this copy. macOS then asks you to allow Accessibility once more. Later updates install in place again."
+        } else {
+            text += "Download the new version, open it, and drag Rota to Applications to replace this one."
+        }
+        if let notes = UpdatePolicy.notesSummary(manifest.notes) { text += "\n\nWhat's new:\n\(notes)" }
+        alert.informativeText = text
         alert.addButton(withTitle: plan != nil ? "Install and Relaunch" : "Download")
         alert.addButton(withTitle: "Later")
         alert.addButton(withTitle: "Skip This Version")

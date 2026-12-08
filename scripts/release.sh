@@ -69,6 +69,16 @@ mkdir -p "$out/stage" "$out/dmg"
 staged="$out/stage/Rota.app"
 ditto "$app" "$staged"
 
+# Once scripts/developer-id-setup.sh has set up Developer ID on this Mac, local
+# releases use it (and its notary profile) without extra environment.
+if [[ -z ${DEVELOPER_ID:-} && -f $repo/Rota/.signing/developer-id ]]; then
+  DEVELOPER_ID=$(<"$repo/Rota/.signing/developer-id")
+fi
+if [[ -n ${DEVELOPER_ID:-} && -z ${NOTARY_PROFILE:-} && -z ${NOTARY_KEY:-} ]] \
+  && xcrun notarytool history --keychain-profile rota-notary >/dev/null 2>&1; then
+  NOTARY_PROFILE=rota-notary
+fi
+
 signing=development notarized=false
 notary_auth=()
 if [[ -n ${NOTARY_PROFILE:-} ]]; then
@@ -127,12 +137,22 @@ if [[ $signing == developer-id ]]; then
 fi
 rm -rf "$out/stage" "$out/dmg"
 
+# Release notes: RELEASE_NOTES_FILE, else the body of the annotated v* tag on
+# the built commit (scripts/tag-release.sh writes one line per note).
+notes=""
+if [[ -n ${RELEASE_NOTES_FILE:-} ]]; then
+  notes=$(<"$RELEASE_NOTES_FILE")
+elif [[ -n $commit ]]; then
+  release_tag=$(git -C "$repo" tag --points-at "$commit" --list 'v[0-9]*' | head -1)
+  [[ -n $release_tag ]] && notes=$(git -C "$repo" tag -l --format='%(contents:body)' "$release_tag")
+fi
+
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 size() { stat -f %z "$1"; }
 dmg_sha=$(sha "$dmg") zip_sha=$(sha "$zip")
 DMG_SHA=$dmg_sha ZIP_SHA=$zip_sha DMG_SIZE=$(size "$dmg") ZIP_SIZE=$(size "$zip") \
 VERSION=$version BUILD=$build MINIMUM_OS=$minimum_os COMMIT=$commit NAME=$name BASE=$base_url \
-ARCHS="${architectures[*]}" SIGNING=$signing NOTARIZED=$notarized \
+ARCHS="${architectures[*]}" SIGNING=$signing NOTARIZED=$notarized NOTES=$notes \
 python3 - "$out/latest.json" <<'PY'
 import datetime, json, os, sys
 e = os.environ
@@ -149,6 +169,8 @@ manifest = {
     "commit": e["COMMIT"] or None,
     "signing": e["SIGNING"],
     "notarized": e["NOTARIZED"] == "true",
+    "notes": [line.strip().lstrip("-*• ").strip() for line in e.get("NOTES", "").splitlines()
+              if line.strip().lstrip("-*• ").strip() and not line.startswith("-----BEGIN")][:40],
     "publishedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
 }
 with open(sys.argv[1], "w") as f:
@@ -163,6 +185,8 @@ elif [[ $notarized == false ]]; then
   echo "note: Developer ID signed but not notarized (no notary credentials); Gatekeeper will still block downloaded copies." >&2
 fi
 (( publish )) || { step "Packaged (not published): $out"; exit 0; }
+[[ $signing == development || $notarized == true ]] \
+  || die "refusing to publish a Developer ID build that is not notarized (set up the notary key: scripts/developer-id-setup.sh notary)"
 
 wrangler() { (cd "$repo/website" && node scripts/cloudflare.mjs "$@"); }
 put() { # key file content-type cache-control

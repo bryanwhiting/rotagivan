@@ -1,84 +1,143 @@
 # Building, releasing and installing
 
-Two copies of Rota exist on a development Mac and they never mix:
+The copy of Rota you use every day is a **release**: built from a tagged
+commit, published to rotahud.com, and installed and updated by the app's own
+updater, exactly like a customer's copy. Builds of the working tree are for
+trying a change before it ships, and run from the build folder.
 
 | | Released copy | Development copy |
 | --- | --- | --- |
 | Where | `/Applications/Rota.app` | `Rota/build/Rota.app` |
-| Comes from | a download, or the in-app updater | `zsh Rota/build.sh` |
-| Built by | GitHub Actions from a tag | you, from the working tree |
+| Comes from | `scripts/tag-release.sh`, a download, or the in-app updater | `zsh Rota/build.sh` |
 | Run with | Finder / login item | `scripts/dev.sh` |
+| Checks for updates | daily, and *Check for Updates…* | never |
 
-Both are signed with the same "Rotagivan Development" identity and share the
-bundle identifier `local.rota`, so settings, Keychain items and the
-Accessibility / Input Monitoring grants are shared. `launch.sh` (copy the local
-build into `/Applications`) still works but is no longer the normal path.
+Both share the bundle identifier `local.rota`, so settings and Keychain items
+are shared. Accessibility and Input Monitoring grants are shared while both are
+signed by the same identity (see Signing below).
 
 ## Day to day
 
 ```sh
 scripts/install-hooks.sh        # once per clone: pre-push gate
-zsh Rota/build.sh               # compile + sign into Rota/build/Rota.app
-zsh Rota/test.sh                # full suite (needs this Mac, Accessibility granted)
 scripts/dev.sh                  # build, quit the installed Rota, run the build; Ctrl-C reopens the installed one
-scripts/dev.sh --no-build       # run the existing build
+zsh Rota/test.sh                # full suite (needs this Mac, Accessibility granted)
 ```
 
 The **pre-push hook** (`scripts/githooks/pre-push`) refuses a push whose
 commits touch `Rota/` or `YAML/` unless `Rota/build.sh` succeeds, and runs the
-website and SyncBackend checks when those directories changed. It does not run
-the Swift test suite (that gates the release, below). `ROTA_SKIP_HOOKS=1 git
-push` skips it once. The hook runs on push rather than commit because a build
-takes minutes and a commit should not.
+website and SyncBackend checks when those directories changed.
+`ROTA_SKIP_HOOKS=1 git push` skips it once.
 
-## Cutting a release
+## Shipping a change
 
 ```sh
-scripts/tag-release.sh            # 1.1.249 -> 1.1.250, build +1
-scripts/tag-release.sh 1.2.0      # explicit version
-scripts/tag-release.sh --skip-tests
+scripts/tag-release.sh                         # 1.1.250 -> 1.1.251, build + 1
+scripts/tag-release.sh --notes "Faster HUD" --notes "Fix sync after sleep"
+scripts/tag-release.sh 1.2.0 --skip-tests
 ```
 
-The script requires a clean `main` that is not behind `origin/main`, runs
-`zsh Rota/test.sh`, bumps `CFBundleShortVersionString` and `CFBundleVersion` in
-`Rota/Info.plist`, commits `Release X.Y.Z (N)`, tags `vX.Y.Z` and pushes both.
-Nothing is built locally.
+One command takes a clean, pushed `main` to the new version running on this
+Mac:
 
-`.github/workflows/release.yml` then runs on a macOS runner:
+1. runs `zsh Rota/test.sh` (skip with `--skip-tests`);
+2. bumps `CFBundleShortVersionString` / `CFBundleVersion` in `Rota/Info.plist`,
+   commits `Release X.Y.Z (N)` and makes the annotated tag `vX.Y.Z`, whose body
+   is the release notes (given with `--notes`/`--notes-file`, otherwise the
+   commit subjects since the previous release);
+3. builds, signs, packages and publishes, either **in CI** or **on this Mac**
+   (below). Nothing is pushed until the build has succeeded;
+4. runs `scripts/install-release.sh`, which asks the running Rota to update
+   itself through its updater, and falls back to installing the published zip
+   directly (same checks) if the app does not finish within three minutes.
 
-1. imports the signing identity into a throw-away keychain and trusts the
-   certificate for code signing;
-2. `zsh Rota/build.sh` (the build-provenance check confirms the checkout is
-   clean) and checks the tag equals `v` + the plist version;
-3. `scripts/release.sh --skip-build`: packages the DMG and zip, writes
-   `latest.json`, uploads to the `rotagivan-releases` R2 bucket, and verifies
-   that `https://rotahud.com/download/latest` serves the new DMG with
-   the right checksum;
-4. attaches the files to a GitHub release for the tag.
+`scripts/install-release.sh --check` compares the installed and published
+versions without changing anything.
 
-Follow a run with `gh run watch --exit-status` or at
-https://github.com/bryanwhiting/rotagivan/actions. "Run workflow" on the
-Release workflow packages the current commit without publishing (tick
-*publish* to upload); use it to test the pipeline.
+### Where releases are built
 
-`.github/workflows/website.yml` deploys the site whenever `main` changes under
-`website/`. SyncBackend stays a manual `npm run deploy` (it owns the database
-migrations).
+- **On this Mac** while there is no Developer ID in GitHub's secrets. The
+  development signing key ("Rotagivan Development") was created
+  non-extractable, so it cannot be copied to a CI runner. `tag-release.sh`
+  builds with `scripts/release.sh --no-publish`, pushes, publishes with
+  `scripts/release.sh --skip-build`, rehearses a customer install with
+  `scripts/test-install.sh`, and creates the GitHub release.
+- **In CI** once `scripts/developer-id-setup.sh secrets` has stored the
+  Developer ID identity and notary key (docs/developer-id.md).
+  `tag-release.sh` pushes the tag and follows `.github/workflows/release.yml`,
+  which imports the identity into a throw-away keychain, builds with
+  `ROTA_SIGN_IDENTITY`, re-signs with the hardened runtime and a secure
+  timestamp, notarizes and staples the app and disk image, publishes,
+  requires Gatekeeper to accept a quarantined download
+  (`test-install.sh --require-gatekeeper`), and creates the GitHub release with
+  the tag's notes. Without the secrets the workflow's gate job notes that the
+  tag was published from the Mac and skips the build.
 
-### One-time setup
+`scripts/release.sh` writes `release/<version>-<build>/` (DMG, zip,
+`latest.json`) and uploads to the `rotagivan-releases` R2 bucket, `latest.json`
+last so it never points at a missing file. It refuses to publish a Developer
+ID build that is not notarized.
 
-```sh
-scripts/ci-secrets.sh
+### The manifest
+
+`https://rotahud.com/latest.json`:
+
+```json
+{
+  "version": "1.1.250", "build": "252",
+  "url": "https://rotahud.com/releases/Rota-1.1.250-252.dmg", "sha256": "…", "size": 7644590,
+  "zip": { "url": "https://rotahud.com/releases/Rota-1.1.250-252.zip", "sha256": "…", "size": 5757873 },
+  "minimumOS": "13.0", "architectures": ["arm64"], "commit": "…",
+  "signing": "development", "notarized": false,
+  "notes": ["One line per change"],
+  "publishedAt": "2026-12-08T21:00:00+00:00"
+}
 ```
 
-Exports the "Rotagivan Development" identity from the login Keychain as a
-password-protected `.p12` (macOS asks once to allow the export) and stores it,
-the certificate and the Cloudflare token/account from `~/.env` as repository
-secrets with `gh secret set`. Nothing is printed or left on disk. Re-run to
-rotate.
+Each release's manifest is also kept at `releases/Rota-<version>-<build>.json`;
+`/releases.json` lists them all for the changelog page.
 
-The repository is public; secrets are never exposed to pull requests from
-forks, and the Release workflow only runs for tags and manual dispatch.
+## Signing
+
+`Rota/build.sh` never signs ad hoc. It uses, in order:
+
+1. `ROTA_SIGN_IDENTITY` (CI sets it to the Developer ID identity);
+2. the Developer ID named in `Rota/.signing/developer-id`, written by
+   `scripts/developer-id-setup.sh import`;
+3. the persistent self-signed "Rotagivan Development" identity pinned by
+   `Rota/.signing/certificate.pem`, with a designated requirement pinned to
+   that certificate.
+
+A Developer ID build gets Apple's team-pinned designated requirement
+(`anchor apple generic` + the Developer ID OIDs + `subject.OU = TEAMID`). Local
+builds, CI releases and the updater then agree on one signer, and privacy
+grants survive renewing the certificate.
+
+## How the updater works
+
+Rota checks `latest.json` about 20 s after launch and then daily, and on
+*Check for Updates…*. A newer release prompts with its notes. When the
+installed copy sits in a writable folder such as `/Applications`, **Install and
+Relaunch** downloads the zip, checks its SHA-256 against `latest.json`,
+confirms the bundle identifier and version, verifies the new bundle against
+the running copy's own designated requirement, then hands the swap to a small
+shell script and quits. The script waits for the process to exit, moves the
+old bundle aside, copies the new one in (restoring the old one if that fails),
+reopens Rota and deletes its staging folder. Files the app downloads carry no
+quarantine flag, and the matching signature keeps the TCC grants.
+
+`scripts/install-release.sh` triggers the same path with a distributed
+notification (`local.rota.checkForUpdates`, `install: "1"`), so the
+developer's own updates go through the code customers run.
+
+Copies running from `Rota/build/` never check automatically and are never
+replaced in place.
+
+The one-time move from development signing to Developer ID cannot go in
+place: the new signer does not satisfy the running copy's requirement, and
+macOS asks for Accessibility again. When `latest.json` says
+`"signing": "developer-id"` and the running copy is development-signed, the
+prompt explains this and offers the download instead.
 
 ## Hostnames
 
@@ -89,37 +148,15 @@ same Worker: pages there answer with a 301 to rotahud.com, while
 `/latest.json`, `/download/latest*`, `/releases/*` and `/api/*` keep working
 so installed apps and the Stripe webhook never break. `/latest.json` rewrites
 its download URLs to whichever host was asked, because the app only accepts
-downloads from the manifest's own host. Deploying the Worker (`npm run
-deploy` in website/, or the Website workflow) attaches the domains and
-creates their DNS records.
+downloads from the manifest's own host.
 
-## Installing and updating
+`.github/workflows/website.yml` deploys the site whenever `main` changes under
+`website/`. SyncBackend stays a manual `npm run deploy` (it owns the database
+migrations).
 
-- **New Mac**: https://rotahud.com/download/ (`/download/latest` always
-  redirects to the newest DMG). The app is signed with a self-signed
-  certificate, so the first launch of a downloaded copy needs *Open Anyway* in
-  System Settings → Privacy & Security. Grant Accessibility and Input
-  Monitoring once.
-- **Updating**: Rota checks `latest.json` daily (and via *Check for Updates…*).
-  When the installed copy sits in a writable folder such as `/Applications`,
-  the prompt offers **Install and Relaunch**: the app downloads the zip,
-  checks its SHA-256 against `latest.json`, confirms the bundle identifier and
-  version, verifies the new bundle against the running copy's own designated
-  code-signing requirement (same identifier, same certificate), then hands the
-  swap to a small shell script and quits. The script waits for the process to
-  exit, moves the old bundle aside, copies the new one in (restoring the old
-  one if that fails), reopens Rota and deletes its staging folder. Files
-  downloaded by the app carry no quarantine attribute, so Gatekeeper never
-  sees them, and the identical signature keeps the TCC grants.
-  Development builds (`Rota/build`, or anything not identified as
-  `local.rota`) never check for updates.
+## Installing on a new Mac
 
-## Apple Developer ID
-
-See [developer-id.md](developer-id.md). Once `scripts/developer-id-setup.sh
-secrets` has stored the Developer ID identity and the notary key, the Release
-workflow re-signs with hardened runtime, notarizes and staples; without those
-secrets it keeps the development signature. Because the designated requirement
-then names a different certificate, the first Developer ID build cannot be
-installed by the in-app updater over a development-signed copy and needs one
-manual download plus a fresh Accessibility grant.
+https://rotahud.com/download/ (`/download/latest` always redirects to the
+newest DMG). Until releases are notarized, the first launch of a downloaded
+copy needs *Open Anyway* in System Settings → Privacy & Security. Grant
+Accessibility and Input Monitoring once.

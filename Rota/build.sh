@@ -5,13 +5,35 @@ script_dir=${0:A:h}
 build_dir="$script_dir/build"
 app_dir="$build_dir/Rota.app"
 certificate="$script_dir/.signing/certificate.pem"
-[[ -f "$certificate" ]] || { echo "Stable signing is required. Run setup-signing.sh after approving local signing setup." >&2; exit 1; }
-signing_identity=$(openssl x509 -in "$certificate" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')
-[[ "$signing_identity" =~ '^[0-9A-Fa-f]{40}$' ]] || { echo "Invalid signing certificate fingerprint." >&2; exit 1; }
-security find-identity -v -p codesigning | grep -Fq "$signing_identity" || {
-  echo "The saved signing identity is unavailable or untrusted. Restore it in Keychain; do not fall back to ad-hoc signing." >&2
-  exit 1
-}
+# Signing identity, never ad hoc:
+#   1. ROTA_SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" (CI sets this), else
+#   2. the Developer ID named in Rota/.signing/developer-id (scripts/developer-id-setup.sh
+#      import writes it), else
+#   3. the persistent self-signed "Rotagivan Development" identity pinned by certificate.pem.
+# A Developer ID build carries Apple's team-pinned designated requirement, so local
+# builds, CI releases and the in-app updater agree on one signer, and macOS privacy
+# grants survive a certificate renewal.
+developer_id=${ROTA_SIGN_IDENTITY:-}
+[[ -z $developer_id && -f "$script_dir/.signing/developer-id" ]] && developer_id=$(<"$script_dir/.signing/developer-id")
+if [[ -n $developer_id ]]; then
+  [[ $developer_id =~ '^Developer ID Application: .+ \(([A-Z0-9]{10})\)$' ]] || {
+    echo "Not a Developer ID Application identity name: $developer_id" >&2; exit 1; }
+  team_id=$match[1]
+  signing_identity=$(security find-identity -v -p codesigning | grep -F "\"$developer_id\"" | head -1 | awk '{print $2}')
+  [[ "$signing_identity" =~ '^[0-9A-F]{40}$' ]] || {
+    echo "The Developer ID identity \"$developer_id\" is not in the Keychain. Run scripts/developer-id-setup.sh status." >&2; exit 1; }
+  designated="designated => identifier \"local.rota\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"$team_id\""
+  echo "Signing with $developer_id"
+else
+  [[ -f "$certificate" ]] || { echo "Stable signing is required. Run setup-signing.sh after approving local signing setup." >&2; exit 1; }
+  signing_identity=$(openssl x509 -in "$certificate" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')
+  [[ "$signing_identity" =~ '^[0-9A-Fa-f]{40}$' ]] || { echo "Invalid signing certificate fingerprint." >&2; exit 1; }
+  security find-identity -v -p codesigning | grep -Fq "$signing_identity" || {
+    echo "The saved signing identity is unavailable or untrusted. Restore it in Keychain; do not fall back to ad-hoc signing." >&2
+    exit 1
+  }
+  designated="designated => identifier \"local.rota\" and certificate leaf = H\"$signing_identity\""
+fi
 
 sources=(
   "$script_dir/UIComponents.swift"
@@ -124,7 +146,7 @@ install -m 644 "$yaml_dir/LibYAML-LICENSE.txt" "$app_dir/Contents/Resources/LibY
 xcrun swift "$script_dir/DrawIcon.swift" "$build_dir/Rota.iconset"
 iconutil -c icns "$build_dir/Rota.iconset" -o "$app_dir/Contents/Resources/Rota.icns"
 rustc --edition 2021 -O --crate-type cdylib "$script_dir/RustSearch/search.rs" -o "$app_dir/Contents/Resources/librota_search.dylib"
-codesign --force --sign "$signing_identity" "$app_dir/Contents/Resources/librota_search.dylib"
+codesign --force --timestamp=none --sign "$signing_identity" "$app_dir/Contents/Resources/librota_search.dylib"
 xcrun swiftc -O -parse-as-library \
   -I "$yaml_build/Modules" -I "$yaml_build" -L "$yaml_build" -lConfigurationYAML \
   -lsqlite3 \
@@ -143,11 +165,10 @@ xcrun swiftc -O -parse-as-library \
 # Stdio MCP helper that agents launch; it forwards tool calls to the running app.
 xcrun swiftc -O -parse-as-library "$script_dir/MCPProtocol.swift" "$script_dir/MCPHelperMain.swift" \
   -o "$app_dir/Contents/MacOS/rota-mcp"
-codesign --force --sign "$signing_identity" --identifier "local.rota.mcp" "$app_dir/Contents/MacOS/rota-mcp"
+codesign --force --timestamp=none --sign "$signing_identity" --identifier "local.rota.mcp" "$app_dir/Contents/MacOS/rota-mcp"
 python3 "$script_dir/build-provenance.py" --repo "$script_dir/.." \
   --manifest "$app_dir/Contents/Resources/BuildProvenance.json" --verify
-codesign --force --sign "$signing_identity" \
-  --requirements "=designated => identifier \"local.rota\" and certificate leaf = H\"$signing_identity\"" "$app_dir"
+codesign --force --timestamp=none --sign "$signing_identity" --requirements "=$designated" "$app_dir"
 codesign --verify --deep --strict "$app_dir"
 codesign -dr - "$app_dir"
 echo "$app_dir"

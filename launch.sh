@@ -5,7 +5,6 @@ set -euo pipefail
 repo_dir=${0:A:h}
 built_app="$repo_dir/Rota/build/Rota.app"
 installed_app=/Applications/Rota.app
-certificate="$repo_dir/Rota/.signing/certificate.pem"
 process_pattern='(^|/)Rota[.]app/Contents/MacOS/Rota([[:space:]]|$)'
 # The app was installed as Rotagivan (bundle id local.rotagivan) before the rename.
 legacy_app=/Applications/Rotagivan.app
@@ -68,7 +67,6 @@ if [[ "$reset_accessibility" == true && "$check_only" == false && $EUID -eq 0 ]]
 fi
 
 [[ -x "$built_app/Contents/MacOS/Rota" ]] || fail "No built app found. Run: zsh \"$repo_dir/Rota/build.sh\""
-[[ -f "$certificate" ]] || fail "The saved signing certificate is missing. Restore the existing identity before installing."
 [[ ! -L "$installed_app" ]] || fail "$installed_app is a symbolic link; refusing to overwrite its target."
 [[ ! -e "$installed_app" || -d "$installed_app" ]] || fail "$installed_app is not an app directory."
 [[ ! -L "$legacy_app" ]] || fail "$legacy_app is a symbolic link; refusing to remove its target."
@@ -77,9 +75,9 @@ fi
 legacy_installed=false
 [[ -d "$legacy_app" ]] && legacy_installed=true
 
-signing_identity=$(/usr/bin/openssl x509 -in "$certificate" -noout -fingerprint -sha1 | /usr/bin/sed 's/.*=//; s/://g')
-[[ "$signing_identity" =~ '^[0-9A-Fa-f]{40}$' ]] || fail "Invalid saved signing certificate."
-requirement="=identifier \"local.rota\" and certificate leaf = H\"$signing_identity\""
+# Rota/build.sh signs with the pinned development identity or, once set up, Developer ID;
+# either way the copy must carry a valid signature for local.rota.
+requirement='=identifier "local.rota"'
 /usr/bin/codesign --verify --deep --strict -R "$requirement" "$built_app"
 version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$built_app/Contents/Info.plist")
 build=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$built_app/Contents/Info.plist")

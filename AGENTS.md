@@ -5,11 +5,14 @@
 - After each completed, verified change, commit the task's changes and push to `origin/main` without waiting for a separate push request. Do not create a PR unless requested.
 - Preserve unrelated user changes, never force-push, and report any verification or push blocker instead of claiming delivery. Report the pushed version/build and commit when applicable.
 
-## Builds
+## Builds and releases
 
-- After every verified app change, build and install the new version locally, then reopen it. Use a Sol subagent for the build/install workflow when available. Do not stop at a built artifact or wait for a separate install request.
-- Install using `./launch.sh --keep-accessibility` so existing Accessibility permission is preserved. Never run bare `launch.sh` for routine updates: its default resets Accessibility. Verify the installed bundle version and running executable under `/Applications/Rota.app`; report any build/install blocker explicitly.
-- For each user-requested app change, increment CFBundleShortVersionString (normally the patch component) and CFBundleVersion in Rota/Info.plist before building. Multiple implementation edits for the same update share one version.
+The copy in `/Applications/Rota.app` is always a published release, installed and updated the way customers get it. Working-tree builds run only from `Rota/build` (`scripts/dev.sh`). See docs/release.md.
+
+- After every verified app change is committed and pushed, ship it with `scripts/tag-release.sh --notes "<user-visible change>"` (one `--notes` per line). It runs the test suite, bumps CFBundleShortVersionString (patch) and CFBundleVersion in Rota/Info.plist, commits and tags, builds/signs/publishes to rotahud.com (in CI once Developer ID secrets exist, otherwise on this Mac), creates the GitHub release, and updates this Mac through the app's own updater (`scripts/install-release.sh`). Use a Sol subagent for the release workflow when available. Do not stop at a built artifact or wait for a separate install request.
+- Do not bump the version by hand; `tag-release.sh` does. Multiple implementation edits for the same user-requested update share one release.
+- Never install a working-tree build into /Applications for routine updates (no `launch.sh`). To try a change before releasing it, use `scripts/dev.sh`.
+- Verify delivery with `scripts/install-release.sh --check` (installed equals published) and the running executable under `/Applications/Rota.app`; report any build/publish/install blocker explicitly.
 - Keep version labels sourced from bundle metadata, not hardcoded UI strings.
-- Report the version and build in the final response, and explicitly distinguish built from installed. Never imply the user is testing a fix that has not been installed.
-- Builds must reuse the persistent Rotagivan Development identity in Keychain via Rota/.signing/certificate.pem. Never use ad-hoc signing, regenerate this identity, or weaken the certificate-pinned designated requirement. Transitioning from old ad-hoc builds requires one new Accessibility grant. Do not reset permissions or modify signing trust without authorization.
+- Report the version and build in the final response, and explicitly distinguish published from installed. Never imply the user is testing a fix that has not been installed.
+- Signing is never ad hoc. `Rota/build.sh` signs with Developer ID once set up (`Rota/.signing/developer-id`, or `ROTA_SIGN_IDENTITY` in CI), otherwise with the persistent Rotagivan Development identity pinned by Rota/.signing/certificate.pem. Never regenerate either identity, try to export the non-extractable development key, or weaken the designated requirements (certificate-pinned for development, team-pinned for Developer ID). Do not reset permissions or modify signing trust without authorization.

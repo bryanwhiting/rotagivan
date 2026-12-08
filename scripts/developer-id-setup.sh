@@ -51,6 +51,7 @@ status() {
   step "Developer ID setup"
   local name; name=$(identity_name)
   if [[ -n $name ]]; then have "Keychain identity: $name"; else missing "Developer ID Application identity in the login Keychain (run: csr, then import)"; fi
+  if [[ -f $repo/Rota/.signing/developer-id ]]; then have "local builds sign with: $(<"$repo/Rota/.signing/developer-id")"; else missing "Rota/.signing/developer-id (written by: import)"; fi
   if xcrun notarytool history --keychain-profile $profile >/dev/null 2>&1; then
     have "notarytool profile \"$profile\""
   else
@@ -68,8 +69,8 @@ status() {
   fi
   if [[ -n $name ]] && xcrun notarytool history --keychain-profile $profile >/dev/null 2>&1; then
     print
-    print -- "Ready. Publish a signed, notarized release from this Mac with:"
-    print -- "  DEVELOPER_ID=\"$name\" NOTARY_PROFILE=$profile scripts/release.sh"
+    print -- "Ready. scripts/tag-release.sh now publishes Developer ID signed, notarized releases"
+    print -- "(from this Mac, or from CI once 'secrets' has run)."
   fi
 }
 
@@ -88,6 +89,7 @@ make_csr() {
   print -- "  3. Upload the request file above and download developerID_application.cer."
   print -- "  4. Run: scripts/developer-id-setup.sh import ~/Downloads/developerID_application.cer"
   open -R "$csr" 2>/dev/null || true
+  open "https://developer.apple.com/account/resources/certificates/add" 2>/dev/null || true
 }
 
 import_certificate() {
@@ -117,7 +119,14 @@ import_certificate() {
   local name; name=$(identity_name)
   [[ -n $name ]] || die "the identity was imported but macOS does not list it as valid for code signing. Open Keychain Access and check the certificate's trust chain."
   print -- "Identity: $name"
-  print -- "Next: scripts/developer-id-setup.sh notary <AuthKey.p8> <key id> <issuer id>"
+  # Rota/build.sh and scripts/release.sh sign with this identity from now on
+  # (Rota/.signing is not committed), so development builds and releases share one signer.
+  mkdir -p "$repo/Rota/.signing"
+  print -rn -- "$name" > "$repo/Rota/.signing/developer-id"
+  print -- "Local builds now sign with it (Rota/.signing/developer-id)."
+  print -- "Next: create an App Store Connect API key (Team Keys, access: Developer), then"
+  print -- "      scripts/developer-id-setup.sh notary ~/Downloads/AuthKey_<key id>.p8 <key id> <issuer id>"
+  open "https://appstoreconnect.apple.com/access/integrations/api" 2>/dev/null || true
 }
 
 store_notary() {
@@ -155,7 +164,7 @@ set_secrets() {
   gh secret set NOTARY_KEY_P8 < "$notary_key"
   print -rn -- "$key_id" | gh secret set NOTARY_KEY_ID
   print -rn -- "$issuer" | gh secret set NOTARY_ISSUER_ID
-  print -- "Done. The next tagged release (scripts/tag-release.sh) is Developer ID signed and notarized."
+  print -- "Done. scripts/tag-release.sh now builds, notarizes and publishes releases in CI."
 }
 
 case ${1:-status} in

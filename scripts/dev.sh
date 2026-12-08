@@ -7,14 +7,14 @@
 #
 # Only one Rota can own the hotkeys and the Navigator, so the installed copy is
 # quit first and reopened when the development copy exits (or on Ctrl-C). Both
-# copies share the bundle identifier local.rota, so they share settings and the
-# Accessibility / Input Monitoring grants (the signing identity is the same).
+# copies share the bundle identifier local.rota, so they share settings. They
+# share the Accessibility / Input Monitoring grants only while both are signed
+# by the same identity (see docs/release.md, "Signing").
 set -euo pipefail
 
 repo=${0:A:h:h}
 built=$repo/Rota/build/Rota.app
 installed=/Applications/Rota.app
-certificate=$repo/Rota/.signing/certificate.pem
 built_pattern="(^|/)${built:t}/Contents/MacOS/Rota([[:space:]]|\$)"
 fail() { print -u2 -- "dev: $*"; exit 1; }
 
@@ -29,9 +29,7 @@ done
 
 (( build )) && zsh "$repo/Rota/build.sh"
 [[ -x $built/Contents/MacOS/Rota ]] || fail "no build at $built"
-[[ -f $certificate ]] || fail "missing $certificate"
-fingerprint=$(/usr/bin/openssl x509 -in "$certificate" -noout -fingerprint -sha1 | /usr/bin/sed 's/.*=//; s/://g')
-/usr/bin/codesign --verify --deep --strict -R "=identifier \"local.rota\" and certificate leaf = H\"$fingerprint\"" "$built"
+/usr/bin/codesign --verify --deep --strict -R '=identifier "local.rota"' "$built"
 version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$built/Contents/Info.plist")
 label=$(/usr/libexec/PlistBuddy -c 'Print RotaDisplayVersion' "$built/Contents/Info.plist" 2>/dev/null || echo "$version")
 

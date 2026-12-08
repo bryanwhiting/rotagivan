@@ -13,3 +13,4 @@ node_modules/
 SyncBackend/worker-configuration.d.ts
 SyncBackend/dist/
 release/
+.playwright-mcp/

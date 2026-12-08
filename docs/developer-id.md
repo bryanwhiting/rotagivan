@@ -1,4 +1,4 @@
-# Developer ID signing and notarization
+# Apple signing: Apple Development, Developer ID and notarization
 
 Until this is set up, macOS tells anyone who downloads Rota that "Apple could
 not verify" the app, and they have to click **Open Anyway** in System
@@ -17,22 +17,64 @@ It also makes every update ask for the login Keychain password. A signature
 without an Apple team ID gives Rota's Keychain item (`local.rota.settings.v1`,
 the key for the encrypted settings) a partition bound to the exact build's code
 hash (`cdhash:…`), so each new build has to be approved once with **Always
-Allow**. A Developer ID signature binds the item to the team instead
-(`teamid:…`), and updates read it silently. After the first Developer ID
-install, approve once more and the prompts stop.
+Allow**. A certificate issued by Apple binds the item to the team instead
+(`teamid:…`), and updates read it silently. After the first install signed by
+the team, approve once more and the prompts stop.
+
+There are two Apple-issued certificates:
+
+| | Apple Development | Developer ID Application |
+| --- | --- | --- |
+| Needs | any Apple ID, and Xcode to issue it | the paid Developer Program |
+| Updates keep Keychain access and Accessibility | yes | yes |
+| Downloads open without "Open Anyway" | no (cannot be notarized) | yes, once notarized |
+| Builds in CI | no, on this Mac | yes |
+| Script | `scripts/apple-development-setup.sh` | `scripts/developer-id-setup.sh` |
+
+Start with Apple Development for your own Mac; move to Developer ID before
+handing Rota to other people. Each move to a new signer is one manual install
+and one more Accessibility grant (below). When both are set up, Developer ID
+wins.
+
+## Free: Apple Development with Xcode
+
+Xcode is the only way to get a certificate without the paid membership. It
+needs about 13 GB free while installing (Xcode 16.4, the newest for macOS
+15.3–15.5; on macOS 15.6 or later take Xcode from the App Store instead).
+
+```sh
+scripts/apple-development-setup.sh xcode        # downloads page if needed, then installs from ~/Downloads/Xcode_16.4.xip
+scripts/apple-development-setup.sh certificate  # opens Xcode and waits for the certificate
+```
+
+In Xcode: accept the license, install the components if asked (macOS alone is
+enough), then **Settings > Accounts > + > Apple ID** and sign in. Select the
+team ("Personal Team" for a free account) > **Manage Certificates… > + >
+Apple Development**. The script notices the new identity and writes its name
+to `Rota/.signing/apple-development` (not committed); `Rota/build.sh`,
+`scripts/dev.sh` and `scripts/release.sh` sign with it from then on, with a
+designated requirement pinned to the team. Publish with `scripts/tag-release.sh`
+as usual: `latest.json` says `"signing": "apple-development"` and names the
+team.
+
+The certificate stays in the login Keychain when Xcode is removed. It is valid
+for a year; renew it the same way, and updates keep working because the
+requirement pins the team.
+
+## Paid: Developer ID
 
 Everything except the Apple account steps is scripted in
 `scripts/developer-id-setup.sh`. `scripts/developer-id-setup.sh status` shows
 what is done and what is left.
 
-**Xcode is not needed.** Rota builds with the Command Line Tools (`swiftc`,
-`swift build`, `rustc`, `iconutil`), and they also include `codesign`,
-`notarytool` and `stapler`. The certificate is requested with a signing request
-the script creates, not through Xcode's Accounts pane, and CI builds on GitHub's
-macOS runners, which have Xcode. Installing Xcode needs about 40 GB of free
-disk, and nothing here uses it.
+Xcode is not needed for this path. Rota builds with the Command Line Tools
+(`swiftc`, `swift build`, `rustc`, `iconutil`), and they also include
+`codesign`, `notarytool` and `stapler`. The certificate is requested with a
+signing request the script creates (Xcode's Manage Certificates can also create
+a Developer ID Application certificate for the Account Holder), and CI builds
+on GitHub's macOS runners.
 
-## 1. Join the Apple Developer Program
+### 1. Join the Apple Developer Program
 
 Enroll at <https://developer.apple.com/programs/enroll/> (99 USD a year).
 Individual enrollment is usually approved within a day or two; an
@@ -41,7 +83,7 @@ membership is the name macOS shows as the developer.
 
 Only the **Account Holder** can create Developer ID certificates.
 
-## 2. Create the certificate
+### 2. Create the certificate
 
 ```sh
 scripts/developer-id-setup.sh csr
@@ -63,7 +105,7 @@ certificate issued for that key, adds Apple's intermediate certificate, and
 puts the identity in the login Keychain. It prints the identity name,
 `Developer ID Application: Your Name (TEAMID)`.
 
-## 3. Create the notary key
+### 3. Create the notary key
 
 1. Open <https://appstoreconnect.apple.com/access/integrations/api>, **Team
    Keys**, and add a key with **Developer** access.
@@ -77,7 +119,7 @@ scripts/developer-id-setup.sh notary ~/Downloads/AuthKey_XXXXXXXXXX.p8 XXXXXXXXX
 Apple validates the key on the spot. It is saved as the `notarytool` profile
 `rota-notary`.
 
-## 4. Publish a signed release
+### 4. Publish a signed release
 
 `import` wrote the identity's name to `Rota/.signing/developer-id` (not
 committed), so `Rota/build.sh`, `scripts/dev.sh` and `scripts/release.sh` sign
@@ -106,7 +148,7 @@ staples the app and the disk image, and sets `"signing": "developer-id"` and
 `"notarized": true` in `latest.json`. The download page hides its Open Anyway
 step when it sees that.
 
-## 5. Check it
+### 5. Check it
 
 ```sh
 scripts/test-install.sh --require-gatekeeper            # the live download
@@ -123,22 +165,23 @@ first-launch dialog should name you as the developer and offer **Open**.
 
 ## What changes for people who already installed Rota
 
-A Developer ID build has a different code-signing requirement than the
-development builds, so:
+A build from a new signer (self-signed to Apple Development, Apple Development
+to Developer ID, or another team) has a different code-signing requirement,
+so:
 
-- the in-app updater cannot install it over a development-signed copy (it
-  only accepts updates signed like the running copy). When `latest.json` says
-  `"signing": "developer-id"`, a development-signed Rota explains this in its
-  update prompt and offers the download instead. On this Mac,
-  `scripts/install-release.sh` (run by `tag-release.sh`) installs it directly
-  and opens the Accessibility pane;
+- the in-app updater cannot install it over the running copy (it only accepts
+  updates signed like itself). `latest.json` carries `signing` and `team`; when
+  they differ from the running copy, Rota explains this in its update prompt
+  and offers the download instead. On this Mac, `scripts/install-release.sh`
+  (run by `tag-release.sh`) installs it directly and opens the Accessibility
+  pane;
 - macOS treats it as a new app for privacy permissions, so Accessibility and
-  Input Monitoring are granted once more. Settings and the sync login carry
-  over.
+  Input Monitoring are granted once more, and the Keychain asks once more
+  (Always Allow). Settings and the sync login carry over.
 
-After that first Developer ID install, in-app updates work as before, and
-they keep working across certificate renewals because the requirement pins
-the team, not the certificate.
+After that first install, in-app updates work as before, without Keychain
+prompts, and keep working across certificate renewals because the requirement
+pins the team, not the certificate.
 
 Before the first public Developer ID release, run the hardened-runtime build
 yourself and try Voice mode (microphone), Chrome tabs (Apple Events) and

@@ -17,7 +17,9 @@
 #
 # Accessibility and Input Monitoring grants carry over when the new copy is
 # signed like the installed one. When the signer changes (the one-time move to
-# Developer ID) the script says so: macOS will ask for those grants again.
+# an Apple Development or Developer ID certificate) the app's updater would
+# refuse the release, so the script installs it directly and says so: macOS
+# will ask for those grants again.
 set -euo pipefail
 
 manifest_url=${ROTA_MANIFEST_URL:-https://rotahud.com/latest.json}
@@ -52,7 +54,7 @@ curl -sSf -H 'Cache-Control: no-cache' -o "$work/latest.json" "$manifest_url" ||
 field() { python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); v=m
 for k in sys.argv[2].split("."): v=(v or {}).get(k)
 print("" if v is None else v)' "$work/latest.json" "$1"; }
-version=$(field version) build=$(field build) zip_url=$(field zip.url) zip_sha=$(field zip.sha256) signing=$(field signing)
+version=$(field version) build=$(field build) zip_url=$(field zip.url) zip_sha=$(field zip.sha256) signing=$(field signing) team=$(field team)
 [[ -n $version && -n $build && -n $zip_url && ${#zip_sha} == 64 ]] || die "latest.json has no installable zip"
 [[ $zip_url == https://* ]] || die "refusing a non-HTTPS download: $zip_url"
 
@@ -76,6 +78,21 @@ wait_for_install() { # seconds
   done
   return 1
 }
+
+# How the installed copy is signed, in latest.json's terms ("development" is the
+# self-signed identity). The app only installs releases signed like itself.
+installed_signature=$(/usr/bin/codesign -dvv "$installed" 2>&1 || true)
+case $installed_signature in
+  *$'\n'"Authority=Developer ID Application: "*) have_signing=developer-id ;;
+  *$'\n'"Authority=Apple Development: "*) have_signing=apple-development ;;
+  *) have_signing=development ;;
+esac
+have_team=$(print -r -- "$installed_signature" | sed -n 's/^TeamIdentifier=//p')
+[[ $have_team == "not set" ]] && have_team=
+if [[ $mode == auto && -n $have_version && ( ${signing:-development} != "$have_signing" || $team != "$have_team" ) ]]; then
+  print -- "This release changes Rota's signer ($have_signing${have_team:+, team $have_team} -> ${signing:-development}${team:+, team $team}); installing directly."
+  mode=direct
+fi
 
 # 1. Ask the running app to update itself (Rota 1.1.250 and later listen for this).
 if [[ $mode == auto && -n $have_version ]] && running_installed && newer "$have_version 999999" "1.1.249 999999"; then
@@ -157,5 +174,8 @@ print -- "Running: $(/usr/bin/pgrep -fl "^$installed/Contents/MacOS/Rota" | head
 if [[ $signing == development ]]; then
   print -- "note: a development-signed update cannot read Rota's Keychain key silently (macOS ties it to each"
   print -- "      build's code hash). When macOS asks about \"local.rota.settings.v1\", enter your login password"
-  print -- "      and choose Always Allow. Developer ID releases do not ask (docs/developer-id.md)."
+  print -- "      and choose Always Allow. Releases signed with an Apple certificate do not ask (docs/developer-id.md)."
+elif [[ -n ${signer_changed:-} ]]; then
+  print -- "note: macOS asks once about \"local.rota.settings.v1\" for the new signer: enter your login password and"
+  print -- "      choose Always Allow. Later releases from team ${team:-?} read it without asking."
 fi

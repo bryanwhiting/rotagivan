@@ -9,7 +9,9 @@ export type Manifest = {
   minimumOS?: string;
   architectures?: string[];
   zip?: { url: string; sha256: string; size: number };
-  signing?: "development" | "developer-id";
+  signing?: "development" | "apple-development" | "developer-id";
+  /** Apple team ID of the signer; null when self-signed. */
+  team?: string | null;
   notarized?: boolean;
   publishedAt?: string;
   /** Short plain-text release notes, newest release's own. Optional. */

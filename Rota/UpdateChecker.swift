@@ -23,8 +23,11 @@ struct ReleaseManifest: Decodable, Equatable {
     var zip: Archive? = nil
     /// Short plain-text lines describing the release (scripts/tag-release.sh).
     var notes: [String]? = nil
-    /// "developer-id" or "development": how the published copy is signed.
+    /// "developer-id", "apple-development" or "development" (self-signed):
+    /// how the published copy is signed.
     var signing: String? = nil
+    /// The Apple team that signed it; nil when self-signed.
+    var team: String? = nil
 
     /// Stable identity used for "Skip This Version".
     var identity: String { "\(version) (\(build))" }
@@ -105,12 +108,22 @@ enum UpdatePolicy {
         return text
     }
 
-    /// The first Developer ID release cannot replace a development-signed
-    /// copy in place: the installer only accepts the running copy's own
+    /// How a copy is signed: `kind` uses the manifest's `signing` values, and
+    /// `team` is the Apple team (nil when self-signed).
+    struct Signer: Equatable {
+        var kind: String
+        var team: String?
+    }
+
+    /// A release signed differently from the running copy (the move from the
+    /// self-signed identity to an Apple-issued one, or to another team) cannot
+    /// replace it in place: the installer only accepts the running copy's own
     /// signature, and macOS asks for Accessibility again for a new signer.
     /// That one release is installed from the download instead.
-    static func needsManualInstall(releaseSigning: String?, runningIsDeveloperID: Bool) -> Bool {
-        releaseSigning == "developer-id" && !runningIsDeveloperID
+    static func needsManualInstall(releaseSigning: String?, releaseTeam: String?, running: Signer) -> Bool {
+        if (releaseSigning ?? "development") != running.kind { return true }
+        if let releaseTeam, releaseTeam != running.team { return true }
+        return false
     }
 
     /// Only HTTPS downloads from the manifest's own host are opened.
@@ -227,15 +240,26 @@ enum UpdateInstall {
         return requirement
     }
 
-    /// Whether the running copy is signed with an Apple-issued Developer ID
-    /// certificate (as opposed to the self-signed development identity).
-    static func runningIsDeveloperIDSigned() -> Bool {
+    /// How the running copy is signed: a Developer ID or Apple Development
+    /// certificate issued by Apple, or the self-signed development identity.
+    static func runningSigner() -> UpdatePolicy.Signer {
         var code: SecCode?
-        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return false }
-        var requirement: SecRequirement?
-        let developerID = "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13]"
-        guard SecRequirementCreateWithString(developerID as CFString, [], &requirement) == errSecSuccess, let requirement else { return false }
-        return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return .init(kind: "development") }
+        func satisfies(_ text: String) -> Bool {
+            var requirement: SecRequirement?
+            guard SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess, let requirement else { return false }
+            return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
+        }
+        let kind = satisfies("anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13]")
+            ? "developer-id"
+            : satisfies("anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.1]") ? "apple-development" : "development"
+        var staticCode: SecStaticCode?
+        var info: CFDictionary?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
+              SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess else {
+            return .init(kind: kind)
+        }
+        return .init(kind: kind, team: (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String)
     }
 
     static func verify(bundle: URL, satisfies requirement: SecRequirement) throws {
@@ -452,8 +476,8 @@ final class UpdateChecker: ObservableObject {
     private func installPlan(for manifest: ReleaseManifest) -> UpdateInstall.Plan? {
         guard UpdateInstall.canReplace(bundleURL: Bundle.main.bundleURL),
               !UpdatePolicy.isDevelopmentCopy(Bundle.main.bundleURL),
-              !UpdatePolicy.needsManualInstall(releaseSigning: manifest.signing,
-                                               runningIsDeveloperID: UpdateInstall.runningIsDeveloperIDSigned()) else { return nil }
+              !UpdatePolicy.needsManualInstall(releaseSigning: manifest.signing, releaseTeam: manifest.team,
+                                               running: UpdateInstall.runningSigner()) else { return nil }
         return UpdateInstall.plan(for: manifest, manifestURL: Self.manifestURL)
     }
 
@@ -470,15 +494,18 @@ final class UpdateChecker: ObservableObject {
 
     private func prompt(_ manifest: ReleaseManifest) {
         let plan = installPlan(for: manifest)
-        let signerChanges = UpdatePolicy.needsManualInstall(releaseSigning: manifest.signing,
-                                                            runningIsDeveloperID: UpdateInstall.runningIsDeveloperIDSigned())
+        let signerChanges = UpdatePolicy.needsManualInstall(releaseSigning: manifest.signing, releaseTeam: manifest.team,
+                                                            running: UpdateInstall.runningSigner())
         let alert = NSAlert()
         alert.messageText = "Rota \(manifest.version) is available"
         var text = "You have \(AppVersion.version) (\(AppVersion.build)). "
         if plan != nil {
             text += "Rota downloads the new version, verifies it, replaces this copy and reopens. Your settings and permissions are kept."
         } else if signerChanges {
-            text += "Rota is now signed by a verified developer and notarized by Apple. Because the signature changes, install this one update by hand: download it, open the disk image and drag Rota to Applications, replacing this copy. macOS then asks you to allow Accessibility once more. Later updates install in place again."
+            text += manifest.signing == "developer-id"
+                ? "Rota is now signed by a verified developer and notarized by Apple. "
+                : "Rota is now signed with a new certificate. "
+            text += "Because the signature changes, install this one update by hand: download it, open the disk image and drag Rota to Applications, replacing this copy. macOS then asks you to allow Accessibility once more. Later updates install in place again."
         } else {
             text += "Download the new version, open it, and drag Rota to Applications to replace this one."
         }

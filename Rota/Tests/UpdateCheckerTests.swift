@@ -70,19 +70,32 @@ import Foundation
         // Release notes and signing travel in the manifest; both are optional.
         precondition(manifest.notes == nil && manifest.signing == nil)
         let noted = try JSONDecoder().decode(ReleaseManifest.self, from: Data(#"{"version":"1.1.251","build":"253","url":"/a.dmg","signing":"developer-id","notes":["Faster HUD"," ","Fix sync"]}"#.utf8))
-        precondition(noted.signing == "developer-id")
+        precondition(noted.signing == "developer-id" && noted.team == nil)
+        let teamed = try JSONDecoder().decode(ReleaseManifest.self, from: Data(#"{"version":"1","build":"1","url":"/a.dmg","signing":"apple-development","team":"ABCDE12345"}"#.utf8))
+        precondition(teamed.signing == "apple-development" && teamed.team == "ABCDE12345")
         precondition(UpdatePolicy.notesSummary(noted.notes) == "• Faster HUD\n• Fix sync", "blank lines dropped")
         precondition(UpdatePolicy.notesSummary(nil) == nil && UpdatePolicy.notesSummary(["  "]) == nil)
         let many = UpdatePolicy.notesSummary((1...10).map { "Change \($0)" }, limit: 3)!
         precondition(many.hasPrefix("• Change 1\n• Change 2\n• Change 3\n") && many.hasSuffix("…and 7 more at rotahud.com/changelog"))
 
-        // Moving from the development signature to Developer ID is a one-time manual install.
-        precondition(UpdatePolicy.needsManualInstall(releaseSigning: "developer-id", runningIsDeveloperID: false))
-        precondition(!UpdatePolicy.needsManualInstall(releaseSigning: "developer-id", runningIsDeveloperID: true))
-        precondition(!UpdatePolicy.needsManualInstall(releaseSigning: "development", runningIsDeveloperID: false))
-        precondition(!UpdatePolicy.needsManualInstall(releaseSigning: nil, runningIsDeveloperID: false))
-        // This test binary is signed ad hoc or with the development identity, never Developer ID.
-        precondition(!UpdateInstall.runningIsDeveloperIDSigned())
+        // A new signer (self-signed to Apple-issued, or another team) is a one-time manual install.
+        let selfSigned = UpdatePolicy.Signer(kind: "development")
+        let appleDevelopment = UpdatePolicy.Signer(kind: "apple-development", team: "ABCDE12345")
+        let developerID = UpdatePolicy.Signer(kind: "developer-id", team: "ABCDE12345")
+        // Same signer: in place.
+        precondition(!UpdatePolicy.needsManualInstall(releaseSigning: "development", releaseTeam: nil, running: selfSigned))
+        precondition(!UpdatePolicy.needsManualInstall(releaseSigning: nil, releaseTeam: nil, running: selfSigned))
+        precondition(!UpdatePolicy.needsManualInstall(releaseSigning: "apple-development", releaseTeam: "ABCDE12345", running: appleDevelopment))
+        precondition(!UpdatePolicy.needsManualInstall(releaseSigning: "developer-id", releaseTeam: "ABCDE12345", running: developerID))
+        precondition(!UpdatePolicy.needsManualInstall(releaseSigning: "developer-id", releaseTeam: nil, running: developerID))
+        // New signer kind or team: by hand, once.
+        precondition(UpdatePolicy.needsManualInstall(releaseSigning: "apple-development", releaseTeam: "ABCDE12345", running: selfSigned))
+        precondition(UpdatePolicy.needsManualInstall(releaseSigning: "developer-id", releaseTeam: nil, running: selfSigned))
+        precondition(UpdatePolicy.needsManualInstall(releaseSigning: "developer-id", releaseTeam: "ABCDE12345", running: appleDevelopment))
+        precondition(UpdatePolicy.needsManualInstall(releaseSigning: "apple-development", releaseTeam: "ZYXWV98765", running: appleDevelopment))
+        precondition(UpdatePolicy.needsManualInstall(releaseSigning: "development", releaseTeam: nil, running: appleDevelopment))
+        // This test binary is linker-signed ad hoc: no Apple certificate, no team.
+        precondition(UpdateInstall.runningSigner() == UpdatePolicy.Signer(kind: "development"))
 
         // A copy run from the repository's build folder is never treated as the installed release.
         precondition(UpdatePolicy.isDevelopmentCopy(URL(fileURLWithPath: "/Users/me/src/rotagivan/Rota/build/Rota.app")))

@@ -12,9 +12,11 @@
 # latest.json is uploaded last so it never points at a missing file.
 #
 # Signing:
-#   Without DEVELOPER_ID the app keeps the persistent "Rotagivan Development"
-#   signature from build.sh. Gatekeeper blocks such downloads on first launch
-#   (System Settings -> Privacy & Security -> Open Anyway is needed once).
+#   Without DEVELOPER_ID the app keeps build.sh's signature: the Apple
+#   Development identity from Rota/.signing/apple-development (Xcode issues it
+#   for any Apple ID; it cannot be notarized), else the persistent self-signed
+#   "Rotagivan Development" identity. Gatekeeper blocks such downloads on first
+#   launch (System Settings -> Privacy & Security -> Open Anyway is needed once).
 #   DEVELOPER_ID="Developer ID Application: Name (TEAMID)" re-signs a copy with
 #   hardened runtime + secure timestamp. Add notary credentials to also
 #   notarize and staple: NOTARY_PROFILE=<keychain profile> (created with
@@ -118,6 +120,12 @@ if [[ -n ${DEVELOPER_ID:-} ]]; then
   fi
 fi
 codesign --verify --deep --strict "$staged"
+# How the published copy is signed, and by which team ("" when self-signed):
+# the in-app updater compares both with the running copy before replacing it.
+signature=$(codesign -dvv "$staged" 2>&1)
+[[ $signing == development && $signature == *$'\n'"Authority=Apple Development: "* ]] && signing=apple-development
+team=$(print -r -- "$signature" | sed -n 's/^TeamIdentifier=//p')
+[[ $team == "not set" ]] && team=
 
 zip="$out/$name.zip"
 dmg="$out/$name.dmg"
@@ -152,7 +160,7 @@ size() { stat -f %z "$1"; }
 dmg_sha=$(sha "$dmg") zip_sha=$(sha "$zip")
 DMG_SHA=$dmg_sha ZIP_SHA=$zip_sha DMG_SIZE=$(size "$dmg") ZIP_SIZE=$(size "$zip") \
 VERSION=$version BUILD=$build MINIMUM_OS=$minimum_os COMMIT=$commit NAME=$name BASE=$base_url \
-ARCHS="${architectures[*]}" SIGNING=$signing NOTARIZED=$notarized NOTES=$notes \
+ARCHS="${architectures[*]}" SIGNING=$signing TEAM=$team NOTARIZED=$notarized NOTES=$notes \
 python3 - "$out/latest.json" <<'PY'
 import datetime, json, os, sys
 e = os.environ
@@ -168,6 +176,7 @@ manifest = {
     "zip": {"url": f"{base}/releases/{e['NAME']}.zip", "sha256": e["ZIP_SHA"], "size": int(e["ZIP_SIZE"])},
     "commit": e["COMMIT"] or None,
     "signing": e["SIGNING"],
+    "team": e["TEAM"] or None,
     "notarized": e["NOTARIZED"] == "true",
     "notes": [line.strip().lstrip("-*• ").strip() for line in e.get("NOTES", "").splitlines()
               if line.strip().lstrip("-*• ").strip() and not line.startswith("-----BEGIN")][:40],
@@ -179,13 +188,13 @@ with open(sys.argv[1], "w") as f:
 PY
 cat "$out/latest.json"
 
-if [[ $signing == development ]]; then
-  echo "note: signed with the local development identity, not Developer ID; Gatekeeper will block the first launch of downloaded copies." >&2
+if [[ $signing == development || $signing == apple-development ]]; then
+  echo "note: signed with a $signing identity, not Developer ID; Gatekeeper will block the first launch of downloaded copies." >&2
 elif [[ $notarized == false ]]; then
   echo "note: Developer ID signed but not notarized (no notary credentials); Gatekeeper will still block downloaded copies." >&2
 fi
 (( publish )) || { step "Packaged (not published): $out"; exit 0; }
-[[ $signing == development || $notarized == true ]] \
+[[ $signing != developer-id || $notarized == true ]] \
   || die "refusing to publish a Developer ID build that is not notarized (set up the notary key: scripts/developer-id-setup.sh notary)"
 
 wrangler() { (cd "$repo/website" && node scripts/cloudflare.mjs "$@"); }

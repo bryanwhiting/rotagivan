@@ -9,13 +9,31 @@ certificate="$script_dir/.signing/certificate.pem"
 #   1. ROTA_SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" (CI sets this), else
 #   2. the Developer ID named in Rota/.signing/developer-id (scripts/developer-id-setup.sh
 #      import writes it), else
-#   3. the persistent self-signed "Rotagivan Development" identity pinned by certificate.pem.
-# A Developer ID build carries Apple's team-pinned designated requirement, so local
-# builds, CI releases and the in-app updater agree on one signer, and macOS privacy
-# grants survive a certificate renewal.
+#   3. the Apple Development identity named in Rota/.signing/apple-development
+#      (scripts/apple-development-setup.sh use writes it; Xcode issues it for any Apple ID), else
+#   4. the persistent self-signed "Rotagivan Development" identity pinned by certificate.pem.
+# Apple-issued identities carry a team-pinned designated requirement, so local
+# builds, releases and the in-app updater agree on one signer, macOS privacy
+# grants survive a certificate renewal, and the Keychain trusts every build of
+# the team instead of one build's code hash.
 developer_id=${ROTA_SIGN_IDENTITY:-}
 [[ -z $developer_id && -f "$script_dir/.signing/developer-id" ]] && developer_id=$(<"$script_dir/.signing/developer-id")
-if [[ -n $developer_id ]]; then
+apple_development=
+[[ -z $developer_id && -f "$script_dir/.signing/apple-development" ]] && apple_development=$(<"$script_dir/.signing/apple-development")
+if [[ -n $apple_development ]]; then
+  [[ $apple_development =~ '^Apple Development: .+ \([A-Z0-9]{10}\)$' ]] || {
+    echo "Not an Apple Development identity name: $apple_development" >&2; exit 1; }
+  signing_identity=$(security find-identity -v -p codesigning | grep -F "\"$apple_development\"" | head -1 | awk '{print $2}')
+  [[ "$signing_identity" =~ '^[0-9A-F]{40}$' ]] || {
+    echo "The Apple Development identity \"$apple_development\" is not in the Keychain. Run scripts/apple-development-setup.sh status." >&2; exit 1; }
+  # The name's parenthetical identifies the person; the team is the certificate's OU.
+  team_id=$(security find-certificate -a -Z -c "$apple_development" -p | awk -v h="$signing_identity" '
+      /^SHA-1 hash:/ { keep = ($3 == h) } keep && /BEGIN CERTIFICATE/,/END CERTIFICATE/ { print }' \
+    | openssl x509 -noout -subject -nameopt multiline | sed -n 's/^ *organizationalUnitName *= *//p')
+  [[ $team_id =~ '^[A-Z0-9]{10}$' ]] || { echo "Could not read the team ID of \"$apple_development\"." >&2; exit 1; }
+  designated="designated => identifier \"local.rota\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.1] and certificate leaf[subject.OU] = \"$team_id\""
+  echo "Signing with $apple_development (team $team_id)"
+elif [[ -n $developer_id ]]; then
   [[ $developer_id =~ '^Developer ID Application: .+ \(([A-Z0-9]{10})\)$' ]] || {
     echo "Not a Developer ID Application identity name: $developer_id" >&2; exit 1; }
   team_id=$match[1]

@@ -88,7 +88,7 @@ ID build that is not notarized.
   "url": "https://rotahud.com/releases/Rota-1.1.250-252.dmg", "sha256": "…", "size": 7644590,
   "zip": { "url": "https://rotahud.com/releases/Rota-1.1.250-252.zip", "sha256": "…", "size": 5757873 },
   "minimumOS": "13.0", "architectures": ["arm64"], "commit": "…",
-  "signing": "development", "notarized": false,
+  "signing": "development", "team": null, "notarized": false,
   "notes": ["One line per change"],
   "publishedAt": "2026-12-08T21:00:00+00:00"
 }
@@ -104,14 +104,18 @@ Each release's manifest is also kept at `releases/Rota-<version>-<build>.json`;
 1. `ROTA_SIGN_IDENTITY` (CI sets it to the Developer ID identity);
 2. the Developer ID named in `Rota/.signing/developer-id`, written by
    `scripts/developer-id-setup.sh import`;
-3. the persistent self-signed "Rotagivan Development" identity pinned by
+3. the Apple Development identity named in `Rota/.signing/apple-development`,
+   written by `scripts/apple-development-setup.sh use` (Xcode issues it for any
+   Apple ID; releases signed with it are built on this Mac and not notarized);
+4. the persistent self-signed "Rotagivan Development" identity pinned by
    `Rota/.signing/certificate.pem`, with a designated requirement pinned to
    that certificate.
 
-A Developer ID build gets Apple's team-pinned designated requirement
-(`anchor apple generic` + the Developer ID OIDs + `subject.OU = TEAMID`). Local
-builds, CI releases and the updater then agree on one signer, and privacy
-grants survive renewing the certificate.
+An Apple-issued identity gets a team-pinned designated requirement
+(`anchor apple generic` + the Developer ID or WWDR OIDs + `subject.OU =
+TEAMID`). Local builds, releases and the updater then agree on one signer,
+privacy grants survive renewing the certificate, and the Keychain trusts the
+team rather than one build (docs/developer-id.md compares the two).
 
 ## How the updater works
 
@@ -133,19 +137,20 @@ developer's own updates go through the code customers run.
 Copies running from `Rota/build/` never check automatically and are never
 replaced in place.
 
-While releases are development-signed, each updated build asks once for the
-login Keychain password when it first opens its encrypted settings (macOS binds
-the key to each build's code hash; see docs/developer-id.md). Choose **Always
-Allow**. Until that prompt is answered the app is not running, so a nudge from
+While releases are self-signed, each updated build asks once for the login
+Keychain password when it first opens its encrypted settings (macOS binds the
+key to each build's code hash; see docs/developer-id.md). Choose **Always
+Allow**. Releases signed with an Apple Development or Developer ID certificate
+do not ask. Until that prompt is answered the app is not running, so a nudge from
 `install-release.sh` goes unanswered and the script installs directly after
 20 seconds. The updater logs to
 `log show --predicate 'subsystem == "local.rota" && category == "update"'`.
 
-The one-time move from development signing to Developer ID cannot go in
-place: the new signer does not satisfy the running copy's requirement, and
-macOS asks for Accessibility again. When `latest.json` says
-`"signing": "developer-id"` and the running copy is development-signed, the
-prompt explains this and offers the download instead.
+A move to a new signer (self-signed to Apple Development or Developer ID, or a
+new team) cannot go in place: the new signer does not satisfy the running
+copy's requirement, and macOS asks for Accessibility again. When `latest.json`'s
+`signing` or `team` differs from the running copy, the prompt explains this and
+offers the download instead, and `install-release.sh` installs directly.
 
 ## Hostnames
 

@@ -30,7 +30,8 @@ export function fakeD1() {
   };
 }
 
-export function fakeR2(files = {}) {
+/** `pageSize` makes list() paginate, so callers must follow `cursor`. */
+export function fakeR2(files = {}, { pageSize = 1000 } = {}) {
   const store = new Map(Object.entries(files).map(([k, v]) => [k, new TextEncoder().encode(v)]));
   const make = (key, bytes, range) => {
     let body = bytes;
@@ -58,6 +59,19 @@ export function fakeR2(files = {}) {
       const header = options.range?.get?.("range");
       const match = header && /^bytes=(\d+)-(\d+)$/.exec(header);
       return make(key, bytes, match ? { offset: +match[1], length: +match[2] - +match[1] + 1 } : undefined);
+    },
+    async list({ prefix = "", cursor, limit = pageSize } = {}) {
+      const keys = [...store.keys()].filter((k) => k.startsWith(prefix)).sort();
+      const start = cursor ? Number(cursor) : 0;
+      const page = keys.slice(start, start + Math.min(limit, pageSize));
+      const next = start + page.length;
+      const truncated = next < keys.length;
+      return {
+        objects: page.map((key) => ({ key, size: store.get(key).length, httpEtag: `"etag-${key}"` })),
+        truncated,
+        ...(truncated ? { cursor: String(next) } : {}),
+        delimitedPrefixes: [],
+      };
     },
     async head(key) {
       const bytes = store.get(key);

@@ -7,8 +7,9 @@ import PricingCards from "../components/PricingCards.astro";
   title="Pricing — Rota"
   description="Rota is free to download. Voice mode is an optional paid add-on."
 >
-  <div class="wrap">
-    <section class="page-hero">
+  <div class="wrap narrow page">
+    <section class="page-head center">
+      <span class="overline">Pricing</span>
       <h1>Free to download. Voice mode when you want it.</h1>
       <p class="lede">
         The HUD, window tiling, macros, gestures and sync are free. Voice mode
@@ -18,8 +19,9 @@ import PricingCards from "../components/PricingCards.astro";
     <section aria-label="Plans">
       <PricingCards />
     </section>
-    <section class="section" aria-labelledby="pricing-faq">
+    <section class="page-section" aria-labelledby="pricing-faq">
       <h2 id="pricing-faq">Questions</h2>
+      <div class="card disclosures">
       <details>
         <summary>What do I get for free?</summary>
         <p>
@@ -54,6 +56,7 @@ import PricingCards from "../components/PricingCards.astro";
           keyboard hotkey. The Navigator adds direct touch input and tuning.
         </p>
       </details>
+      </div>
     </section>
   </div>
 </Layout>

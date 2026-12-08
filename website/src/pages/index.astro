@@ -1,47 +1,27 @@
 ---
 import Layout from "../layouts/Layout.astro";
 import Wheel from "../components/Wheel.astro";
+import Wallpaper from "../components/Wallpaper.astro";
+import MiniWheel from "../components/MiniWheel.astro";
+import SettingsWindow from "../components/SettingsWindow.astro";
 import DownloadButton from "../components/DownloadButton.astro";
+import Icon from "../components/Icon.astro";
 
-const steps = [
+const privacy = [
   {
-    title: "Tap the trackpad",
-    body: "You pick the tap or swipe that opens each wheel. An Apple trackpad, a ZSA Navigator or a hotkey all work.",
+    icon: "mac" as const,
+    title: "Runs on your Mac",
+    body: "Gestures, hotkeys, macros and wheels. Rota asks for Accessibility because macOS requires it to read trackpad input, send the keystrokes you set up and move windows. You can take it back in System Settings at any time.",
   },
   {
-    title: "The wheel opens under your pointer",
-    body: "Two to sixteen tiles, arranged the way you set them up. No Dock trip, no searching.",
+    icon: "cloud" as const,
+    title: "Leaves only when you ask",
+    body: "Sync uploads your settings only if you sign in. Voice mode sends audio to the provider you choose, with your own API key.",
   },
   {
-    title: "Choose a tile",
-    body: "It opens the app, tiles the window, runs the macro, or opens another wheel.",
-  },
-];
-
-const more = [
-  {
-    title: "Rules per app",
-    body: "Give an app its own gestures and shortcuts. They apply while that app is in front.",
-  },
-  {
-    title: "Settings sync",
-    body: "Encrypted sync between your Macs, or a plain settings file in a folder you pick.",
-  },
-  {
-    title: "ZSA Navigator",
-    body: "Use the Navigator trackpad for taps and swipes, and tune how it responds.",
-  },
-  {
-    title: "Themes",
-    body: "Change how the wheel looks, and set how many tiles each one holds.",
-  },
-  {
-    title: "Local agents",
-    body: "Let Claude Code or another MCP client on your Mac edit your tiles and bookmarks. Off until you turn it on.",
-  },
-  {
-    title: "Updates",
-    body: "Rota checks for a new version once a day and installs it in place when you say so.",
+    icon: "update" as const,
+    title: "One small file a day",
+    body: "The daily update check downloads latest.json from this site. Nothing else phones home.",
   },
 ];
 ---
@@ -51,10 +31,12 @@ const more = [
   description="Tap your trackpad and a wheel of your apps, windows, Chrome tabs and macros opens under your pointer. Free for macOS."
   stage
 >
-  <section class="stage">
-    <div class="wrap stage-grid">
-      <div class="stage-copy">
-        <h1>Your Mac, one tap away.</h1>
+  <section class="stage hero" aria-labelledby="hero-heading">
+    <Wallpaper id="wp-hero" />
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <span class="overline">Rota for Mac</span>
+        <h1 id="hero-heading">Your Mac,<br /> one tap away.</h1>
         <p class="lede">
           Tap the trackpad and a wheel of your apps, windows, tabs and macros
           opens under your pointer. Free for Mac.
@@ -65,53 +47,73 @@ const more = [
     </div>
   </section>
 
-  <section class="band wrap" aria-labelledby="how-heading">
-    <h2 id="how-heading">Three moves, and you are there</h2>
+  <section class="section wrap" aria-labelledby="how-heading">
+    <div class="section-head">
+      <span class="overline">How it works</span>
+      <h2 id="how-heading">Three moves, and you are there.</h2>
+    </div>
     <ol class="moves">
-      {
-        steps.map((step) => (
-          <li>
-            <h3>{step.title}</h3>
-            <p>{step.body}</p>
-          </li>
-        ))
-      }
+      <li>
+        <div class="move-art art-tap" aria-hidden="true">
+          <span class="pad"><i class="finger"></i><i class="ring"></i><i class="ring two"></i></span>
+        </div>
+        <span class="step">01</span>
+        <h3>Tap the trackpad</h3>
+        <p>You pick the tap or swipe that opens each wheel. An Apple trackpad, a ZSA Navigator or a hotkey all work.</p>
+      </li>
+      <li>
+        <div class="move-art art-wheel" aria-hidden="true">
+          <MiniWheel id="mw-open" cursor />
+        </div>
+        <span class="step">02</span>
+        <h3>The wheel opens under your pointer</h3>
+        <p>Two to sixteen tiles, arranged the way you set them up. No Dock trip, no searching.</p>
+      </li>
+      <li>
+        <div class="move-art art-wheel" aria-hidden="true">
+          <MiniWheel id="mw-choose" lit={1} />
+        </div>
+        <span class="step">03</span>
+        <h3>Choose a tile</h3>
+        <p>It opens the app, tiles the window, runs the macro, or opens another wheel.</p>
+      </li>
     </ol>
   </section>
 
-  <section class="band wrap split" aria-labelledby="tour-heading">
-    <div class="split-copy">
-      <h2 id="tour-heading">See it in a minute</h2>
+  <section class="section wrap" aria-labelledby="tour-heading">
+    <div class="section-head center">
+      <span class="overline">Tour</span>
+      <h2 id="tour-heading">See it in a minute.</h2>
       <p>
-        A 60-second tour of the wheel, window tiling, Chrome tabs, macros,
-        sync and Voice mode. Captions, no sound.
+        A 60-second tour of the wheel, window tiling, Chrome tabs, macros, sync
+        and Voice mode. Captions, no sound.
       </p>
     </div>
-    <video controls playsinline preload="none" poster="/rota-tour-poster.jpg" width="1280" height="800">
-      <source src="/rota-tour.mp4" type="video/mp4" />
-      Your browser cannot play this video.
-      <a href="/rota-tour.mp4">Download the tour (MP4)</a>.
-    </video>
+    <figure class="mac-window tour-window">
+      <div class="mac-window-bar" aria-hidden="true">
+        <span class="lights"><i></i><i></i><i></i></span>
+        <span class="mac-window-title">Rota tour · 1:00</span>
+      </div>
+      <video controls playsinline preload="none" poster="/rota-tour-poster.jpg" width="1280" height="800">
+        <source src="/rota-tour.mp4" type="video/mp4" />
+        Your browser cannot play this video.
+        <a href="/rota-tour.mp4">Download the tour (MP4)</a>.
+      </video>
+    </figure>
   </section>
 
-  <section class="band wrap" aria-labelledby="more-heading">
-    <h2 id="more-heading">Also in the download</h2>
-    <p class="band-lede">
-      The wheel above covers apps, windows, tabs, Slack, macros, media and
-      profiles. These come with it.
-    </p>
-    <dl class="spec">
-      {
-        more.map((item) => (
-          <div>
-            <dt>{item.title}</dt>
-            <dd>{item.body}</dd>
-          </div>
-        ))
-      }
-    </dl>
+  <section class="section wrap" aria-labelledby="more-heading">
+    <div class="section-head center">
+      <span class="overline">Settings</span>
+      <h2 id="more-heading">Everything else, in one window.</h2>
+      <p>
+        The wheel covers apps, windows, tabs, Slack, macros, media and profiles.
+        The rest lives in Settings. Click through it.
+      </p>
+    </div>
+    <SettingsWindow />
     <p class="works-with">
-      Works with
+      <span class="works-with-label">Works with</span>
       <span>Apple trackpad</span>
       <span>ZSA Navigator</span>
       <span>Google Chrome</span>
@@ -119,29 +121,35 @@ const more = [
     </p>
   </section>
 
-  <section class="band wrap split" aria-labelledby="private-heading">
-    <div class="split-copy">
-      <h2 id="private-heading">What stays on your Mac</h2>
+  <section class="section wrap privacy" aria-labelledby="private-heading">
+    <div class="section-head">
+      <span class="overline">Privacy</span>
+      <h2 id="private-heading">What stays on your Mac.</h2>
+      <p>Almost everything. Here is what does not, and when.</p>
     </div>
-    <div class="prose">
-      <p>
-        Gestures, hotkeys, macros and wheels run locally. Rota asks for
-        Accessibility because macOS requires it to read trackpad input, send
-        the keystrokes you set up and move windows. You can take it back in
-        System Settings at any time.
-      </p>
-      <p>
-        Sync uploads your settings only if you sign in. Voice mode sends audio
-        to the provider you choose, with your own API key. The daily update
-        check downloads one small file from this site.
-      </p>
-    </div>
+    <ul class="card list-card">
+      {
+        privacy.map((item) => (
+          <li>
+            <span class="list-icon">
+              <Icon name={item.icon} />
+            </span>
+            <div>
+              <h3>{item.title}</h3>
+              <p>{item.body}</p>
+            </div>
+          </li>
+        ))
+      }
+    </ul>
   </section>
 
   <section class="stage closing" id="download" aria-labelledby="download-heading">
+    <Wallpaper id="wp-closing" />
     <div class="wrap closing-grid">
       <div>
-        <h2 id="download-heading">Get Rota</h2>
+        <span class="overline">Download</span>
+        <h2 id="download-heading">Get Rota.</h2>
         <p class="lede">
           Free. Voice mode is the one paid extra, and you can add it later.
           {" "}<a href="/pricing/">See pricing</a>
@@ -149,9 +157,21 @@ const more = [
         <DownloadButton withVersion variant="large" label="Download Rota" />
       </div>
       <ol class="install">
-        <li><span>Open the disk image and drag Rota to Applications.</span></li>
-        <li><span>Open Rota. It lives in your menu bar.</span></li>
         <li>
+          <span class="step">01</span>
+          <span>Open the disk image and drag Rota to Applications.</span>
+        </li>
+        <li>
+          <span class="step">02</span>
+          <span>
+            Open Rota. It lives in your menu bar.
+            <span class="mini-menubar" aria-hidden="true">
+              <i></i><i></i><b><Icon name="bolt" /></b><i></i>
+            </span>
+          </span>
+        </li>
+        <li>
+          <span class="step">03</span>
           <span>
             Grant Accessibility when macOS asks.
             <a href="/download/">Install steps and checksum</a>

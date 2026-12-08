@@ -1,0 +1,139 @@
+---
+// Release notes. The page is a static shell; the list comes from the
+// Worker's /releases.json (every release manifest in R2, newest first).
+import Layout from "../layouts/Layout.astro";
+---
+
+<Layout
+  title="Changelog — Rota"
+  description="Every published build of Rota for Mac, newest first, with its release notes."
+>
+  <div class="wrap narrow page">
+    <section class="page-head">
+      <span class="overline">Changelog</span>
+      <h1>Release notes</h1>
+      <p class="lede">
+        Every published build of Rota, newest first. The app checks for a new
+        one daily; you can also <a href="/download/">download the latest</a>.
+      </p>
+    </section>
+
+    <p class="visually-hidden" role="status" aria-live="polite" data-releases-status>Loading release notes…</p>
+
+    <div class="releases" data-releases aria-busy="true">
+      {
+        [0, 1, 2].map(() => (
+          <div class="card release skeleton" aria-hidden="true">
+            <div class="release-meta">
+              <span class="bar" style="width:60%;height:18px" />
+              <span class="bar" style="width:80%" />
+            </div>
+            <div>
+              <span class="bar" style="width:92%" />
+              <span class="bar" style="width:74%" />
+              <span class="bar" style="width:56%" />
+            </div>
+          </div>
+        ))
+      }
+    </div>
+
+    <div class="card state-card" data-releases-empty hidden>
+      <h2>No releases yet</h2>
+      <p>The first build will show up here as soon as it is published.</p>
+    </div>
+
+    <div class="card state-card" data-releases-error hidden>
+      <h2>Release notes didn’t load</h2>
+      <p>Check your connection and try again.</p>
+      <button class="button secondary" type="button" data-releases-retry>Try again</button>
+    </div>
+
+    <noscript>
+      <div class="card state-card">
+        <h2>Release notes need JavaScript</h2>
+        <p>The raw list is at <a href="/releases.json">releases.json</a>.</p>
+      </div>
+    </noscript>
+  </div>
+</Layout>
+
+<script>
+  import { absoluteUrl, releaseDate, releaseNotes, type Manifest } from "../scripts/latest";
+
+  const list = document.querySelector<HTMLElement>("[data-releases]")!;
+  const status = document.querySelector<HTMLElement>("[data-releases-status]")!;
+  const empty = document.querySelector<HTMLElement>("[data-releases-empty]")!;
+  const failed = document.querySelector<HTMLElement>("[data-releases-error]")!;
+  const retry = document.querySelector<HTMLButtonElement>("[data-releases-retry]")!;
+  const skeleton = list.innerHTML;
+
+  function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function render(release: Manifest, latest: boolean): HTMLElement {
+    const card = el("article", "card release");
+    const meta = el("div", "release-meta");
+    const heading = el("h2", "release-version", release.version);
+    if (latest) heading.append(el("span", "tag", "Latest"));
+    meta.append(heading);
+    const details = [release.build ? `Build ${release.build}` : "", releaseDate(release.publishedAt) ?? ""].filter(Boolean);
+    if (details.length) meta.append(el("p", undefined, details.join(" · ")));
+
+    const body = el("div", "release-body");
+    const notes = releaseNotes(release);
+    if (notes.length) {
+      const items = el("ul", "notes");
+      items.append(...notes.map((note) => el("li", undefined, note)));
+      body.append(items);
+    } else {
+      body.append(el("p", "muted", "No notes for this build."));
+    }
+    if (latest && release.url) {
+      const link = el("a");
+      link.href = absoluteUrl(release.url).href;
+      link.innerHTML = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg>';
+      link.append(`Download ${release.version}`);
+      body.append(link);
+    }
+    card.append(meta, body);
+    return card;
+  }
+
+  async function load() {
+    list.innerHTML = skeleton;
+    list.hidden = false;
+    list.setAttribute("aria-busy", "true");
+    empty.hidden = failed.hidden = true;
+    status.textContent = "Loading release notes…";
+    try {
+      const response = await fetch("/releases.json", { cache: "no-cache" });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const body = (await response.json()) as { releases?: unknown };
+      const releases = (Array.isArray(body.releases) ? body.releases : []).filter(
+        (r): r is Manifest => Boolean(r) && typeof (r as Manifest).version === "string",
+      );
+      list.setAttribute("aria-busy", "false");
+      if (!releases.length) {
+        list.hidden = true;
+        empty.hidden = false;
+        status.textContent = "No releases yet.";
+        return;
+      }
+      list.replaceChildren(...releases.map((release, i) => render(release, i === 0)));
+      status.textContent = `${releases.length} ${releases.length === 1 ? "release" : "releases"} loaded.`;
+    } catch {
+      list.hidden = true;
+      list.setAttribute("aria-busy", "false");
+      failed.hidden = false;
+      status.textContent = "Release notes didn’t load.";
+    }
+  }
+
+  retry.addEventListener("click", load);
+  load();
+</script>

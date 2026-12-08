@@ -1,0 +1,63 @@
+---
+// A desktop picture for the stage: sky, two glows and three ridges. Colours
+// are CSS variables (global.css, --wp-*), so it switches with the system
+// appearance like a dynamic macOS wallpaper. Decorative.
+interface Props {
+  id: string;
+  flip?: boolean;
+}
+const { id, flip = false } = Astro.props;
+const g = (name: string) => `${id}-${name}`;
+---
+
+<svg
+  class:list={["wallpaper", { flip }]}
+  viewBox="0 0 1600 1000"
+  preserveAspectRatio="xMidYMid slice"
+  aria-hidden="true"
+  focusable="false"
+>
+  <defs>
+    <linearGradient id={g("sky")} x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" class="wp-sky-0"></stop>
+      <stop offset="0.55" class="wp-sky-1"></stop>
+      <stop offset="1" class="wp-sky-2"></stop>
+    </linearGradient>
+    <radialGradient id={g("glow")} cx="1180" cy="600" r="640" gradientUnits="userSpaceOnUse">
+      <stop offset="0" class="wp-glow"></stop>
+      <stop offset="1" class="wp-glow" stop-opacity="0"></stop>
+    </radialGradient>
+    <radialGradient id={g("glow2")} cx="260" cy="1020" r="620" gradientUnits="userSpaceOnUse">
+      <stop offset="0" class="wp-glow-2"></stop>
+      <stop offset="1" class="wp-glow-2" stop-opacity="0"></stop>
+    </radialGradient>
+    <linearGradient id={g("r1")} x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" class="wp-r1a"></stop>
+      <stop offset="1" class="wp-r1b"></stop>
+    </linearGradient>
+    <linearGradient id={g("r2")} x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" class="wp-r2a"></stop>
+      <stop offset="1" class="wp-r2b"></stop>
+    </linearGradient>
+    <linearGradient id={g("r3")} x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" class="wp-r3a"></stop>
+      <stop offset="1" class="wp-r3b"></stop>
+    </linearGradient>
+    <linearGradient id={g("edge")} x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" class="wp-edge" stop-opacity="0"></stop>
+      <stop offset="0.65" class="wp-edge" stop-opacity="0.55"></stop>
+      <stop offset="1" class="wp-edge" stop-opacity="0.15"></stop>
+    </linearGradient>
+  </defs>
+  <rect width="1600" height="1000" fill={`url(#${g("sky")})`}></rect>
+  <rect width="1600" height="1000" fill={`url(#${g("glow2")})`}></rect>
+  <rect width="1600" height="1000" fill={`url(#${g("glow")})`}></rect>
+  <path d="M0 700C260 650 540 610 820 560S1350 410 1600 360V1000H0Z" fill={`url(#${g("r1")})`}></path>
+  <path d="M0 810C300 772 640 736 920 700S1400 560 1600 520V1000H0Z" fill={`url(#${g("r2")})`}></path>
+  <path
+    d="M0 810C300 772 640 736 920 700S1400 560 1600 520"
+    fill="none"
+    stroke={`url(#${g("edge")})`}
+    stroke-width="1.5"></path>
+  <path d="M0 905C330 884 700 862 1010 824S1470 716 1600 690V1000H0Z" fill={`url(#${g("r3")})`}></path>
+</svg>

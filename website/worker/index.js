@@ -8,7 +8,7 @@
 // existed) keep serving the release and API paths that installed apps and
 // Stripe call, and send every page to the canonical host.
 import { HttpError, error } from "./http.js";
-import { handleLatestDownload, handleLatestJSON, handleReleaseFile } from "./releases.js";
+import { handleLatestDownload, handleLatestJSON, handleReleaseFile, handleReleasesJSON } from "./releases.js";
 import {
   handleCheckout,
   handleCheckoutSession,
@@ -21,6 +21,7 @@ import {
 export function isServicePath(pathname) {
   return (
     pathname === "/latest.json" ||
+    pathname === "/releases.json" ||
     pathname === "/download/latest" ||
     pathname === "/download/latest.zip" ||
     pathname.startsWith("/releases/") ||
@@ -50,6 +51,7 @@ export async function route(request, env) {
   if (redirect) return redirect;
 
   if (pathname === "/latest.json" && read) return handleLatestJSON(request, env);
+  if (pathname === "/releases.json" && read) return handleReleasesJSON(request, env);
   if (pathname === "/download/latest" && read) return handleLatestDownload(request, env, "dmg");
   if (pathname === "/download/latest.zip" && read) return handleLatestDownload(request, env, "zip");
   if (pathname.startsWith("/releases/") && read) {

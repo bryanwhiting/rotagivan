@@ -62,6 +62,79 @@ export async function handleLatestJSON(request, env) {
   });
 }
 
+/** Every release manifest in the bucket (releases/*.json), parsed; unreadable ones are skipped. */
+export async function listReleaseManifests(env) {
+  const keys = [];
+  let cursor;
+  do {
+    const page = await env.RELEASES.list({ prefix: "releases/", cursor });
+    for (const object of page.objects ?? []) if (object.key.endsWith(".json")) keys.push(object.key);
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  const manifests = await Promise.all(
+    keys.map(async (key) => {
+      try {
+        const object = await env.RELEASES.get(key);
+        const manifest = object ? JSON.parse(await object.text()) : null;
+        const valid = manifest && typeof manifest === "object" && !Array.isArray(manifest) && typeof manifest.version === "string";
+        return valid ? { key, manifest } : null;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return manifests.filter(Boolean);
+}
+
+/** Dotted versions and builds compare part by part, numerically where both parts are numbers. */
+export function compareVersions(a = "", b = "") {
+  const left = String(a).split(/[.\-+]/);
+  const right = String(b).split(/[.\-+]/);
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const x = left[i] ?? "";
+    const y = right[i] ?? "";
+    if (x === y) continue;
+    const nx = /^\d+$/.test(x) ? Number(x) : NaN;
+    const ny = /^\d+$/.test(y) ? Number(y) : NaN;
+    if (!Number.isNaN(nx) && !Number.isNaN(ny)) return nx - ny;
+    return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
+/** Newest first: by publishedAt when both have one, else by version, then build. */
+export function newestFirst(a, b) {
+  const ta = Date.parse(a.publishedAt);
+  const tb = Date.parse(b.publishedAt);
+  if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return tb - ta;
+  return compareVersions(b.version, a.version) || compareVersions(b.build, a.build);
+}
+
+/** GET /releases.json: {"releases": [manifest, ...]}, newest first, download URLs on the asked host. */
+export async function handleReleasesJSON(request, env) {
+  let body = null;
+  if (request.method !== "HEAD") {
+    const entries = await listReleaseManifests(env);
+    entries.sort((a, b) => newestFirst(a.manifest, b.manifest) || (a.key < b.key ? -1 : 1));
+    const releases = [];
+    for (const { manifest } of entries) {
+      try {
+        releases.push(manifestForHost(manifest, request.url));
+      } catch {
+        // A manifest whose URLs do not parse is left out rather than failing the list.
+      }
+    }
+    body = JSON.stringify({ releases }, null, 2) + "\n";
+  }
+  return new Response(body, {
+    headers: {
+      "content-type": TYPES.json,
+      "cache-control": "public, max-age=60",
+      "access-control-allow-origin": "*",
+    },
+  });
+}
+
 export async function handleLatestDownload(request, env, format = "dmg") {
   const manifest = await readManifest(env);
   const target = format === "zip" ? manifest?.zip?.url : manifest?.url;

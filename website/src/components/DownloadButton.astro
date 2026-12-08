@@ -2,6 +2,7 @@
 // Download CTA. The link works before any script runs (/download/latest
 // redirects to the newest DMG). Once /latest.json loads, the link points
 // straight at the DMG and the label and meta line show the version.
+import Icon from "./Icon.astro";
 interface Props {
   label?: string;
   showMeta?: boolean;
@@ -22,8 +23,8 @@ const {
     href="/download/latest"
     data-download-link
   >
+    <Icon name="download" />
     <span data-download-label data-with-version={withVersion ? "" : undefined}>{label}</span>
-    <span aria-hidden="true">↓</span>
   </a>
   {
     showMeta && (
@@ -44,7 +45,10 @@ const {
       a.href = href.href;
       if (href.origin === location.origin) a.download = fileName(m.url);
       const label = a.querySelector<HTMLElement>("[data-download-label][data-with-version]");
-      if (label) label.textContent = `${label.textContent} ${m.version}`;
+      if (label && !label.dataset.versioned) {
+        label.textContent = `${label.textContent} ${m.version}`;
+        label.dataset.versioned = "";
+      }
     });
     const parts = [`Version ${m.version} (build ${m.build})`];
     if (m.size) parts.push(megabytes(m.size));

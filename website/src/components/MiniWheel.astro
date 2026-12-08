@@ -1,0 +1,88 @@
+---
+// A small, static Air HUD (no backdrop blur): illustrations and the HUD
+// settings preview. settings-window.ts redraws [data-mini-sectors] and the
+// lens when the preview's tile count changes.
+import { SIZE, OUTER, HUB, root, tilePath, lensPath, slotAngle, iconMarkup } from "../scripts/wheel-data";
+interface Props {
+  id: string;
+  count?: number;
+  /** Index of the tile under the glass lens, or -1. */
+  lit?: number;
+  icons?: boolean;
+  cursor?: boolean;
+  class?: string;
+}
+const { id, count = 8, lit = -1, icons = true, cursor = false, class: className } = Astro.props;
+const c = SIZE / 2;
+const g = (name: string) => `${id}-${name}`;
+const litAngle = lit >= 0 ? (lit * 360) / count : 0;
+const iconAt = (i: number) => {
+  const a = (slotAngle(i, count) * Math.PI) / 180;
+  return { x: c + 108 * Math.cos(a) - 15, y: c + 108 * Math.sin(a) - 15 };
+};
+---
+
+<svg
+  class:list={["mini-wheel", className]}
+  viewBox={`0 0 ${SIZE} ${SIZE}`}
+  aria-hidden="true"
+  focusable="false"
+  data-mini-wheel
+  data-count={count}
+  data-lit={lit}
+>
+  <defs>
+    <radialGradient id={g("sheen")} cx="0.35" cy="0.12" r="0.56">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.12"></stop>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"></stop>
+    </radialGradient>
+    <linearGradient id={g("rim")} x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.55"></stop>
+      <stop offset="0.35" stop-color="#fff" stop-opacity="0.06"></stop>
+      <stop offset="0.65" stop-color="#fff" stop-opacity="0.1"></stop>
+      <stop offset="1" stop-color="#fff" stop-opacity="0.3"></stop>
+    </linearGradient>
+    <radialGradient id={g("glow")} cx={c} cy={c} r={OUTER} gradientUnits="userSpaceOnUse">
+      <stop offset="0.53" stop-color="#94ccff" stop-opacity="0.6"></stop>
+      <stop offset="1" stop-color="#94ccff" stop-opacity="0.2"></stop>
+    </radialGradient>
+    <linearGradient id={g("edge")} x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.6"></stop>
+      <stop offset="0.5" stop-color="#94ccff" stop-opacity="0.4"></stop>
+      <stop offset="1" stop-color="#fff" stop-opacity="0.12"></stop>
+    </linearGradient>
+    <filter id={g("blur")} x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="6"></feGaussianBlur>
+    </filter>
+  </defs>
+  <circle cx={c} cy={c} r={c - 0.5} class="mini-disk"></circle>
+  <circle cx={c} cy={c} r={c - 0.5} fill={`url(#${g("sheen")})`}></circle>
+  <g data-mini-lens transform={`rotate(${litAngle} ${c} ${c})`} opacity={lit >= 0 ? 1 : 0}>
+    <path d={lensPath(count)} fill={`url(#${g("glow")})`} filter={`url(#${g("blur")})`}></path>
+    <path d={lensPath(count)} fill="#fff" fill-opacity="0.1"></path>
+    <path d={lensPath(count)} fill="none" stroke={`url(#${g("edge")})`} stroke-width="1.2"></path>
+  </g>
+  <g class="mini-sectors" data-mini-sectors>
+    {Array.from({ length: count }, (_, i) => <path d={tilePath(i, count)} />)}
+  </g>
+  {
+    icons && count === root.length && (
+      <g class="mini-icons">
+        {root.map((tile, i) => (
+          <svg x={iconAt(i).x} y={iconAt(i).y} width="30" height="30" viewBox="0 0 24 24" set:html={iconMarkup(tile)} />
+        ))}
+      </g>
+    )
+  }
+  <circle cx={c} cy={c} r={HUB} class="mini-hub"></circle>
+  <circle cx={c} cy={c} r={c - 1} fill="none" stroke={`url(#${g("rim")})`} stroke-width="2"></circle>
+  {
+    cursor && (
+      <path
+        class="mini-cursor"
+        transform={`translate(${c - 3} ${c - 2}) scale(1.9)`}
+        d="M1 1v17.2l4.4-4.2 3 6.6 3-1.4-3-6.4 6-.3z"
+      />
+    )
+  }
+</svg>

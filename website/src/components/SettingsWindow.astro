@@ -1,0 +1,306 @@
+---
+// A working replica of the app's settings window (docs/ui-design.md): the
+// header with the "ROTA" overline and section title, the section sidebar
+// (an icon rail on phones, as when the app's sidebar is collapsed), cards
+// with hairlines, and the footer with the version. The controls move but
+// change nothing; each pane explains one part of the app.
+import Icon from "./Icon.astro";
+import MiniWheel from "./MiniWheel.astro";
+import type { IconName } from "../icons";
+
+const sections: { id: string; title: string; icon: IconName }[] = [
+  { id: "devices", title: "Devices", icon: "devices" },
+  { id: "hud", title: "HUD", icon: "hud" },
+  { id: "actions", title: "Actions", icon: "actions" },
+  { id: "voice", title: "Voice mode", icon: "voice" },
+  { id: "pointer", title: "Pointer & scrolling", icon: "pointer" },
+  { id: "general", title: "General", icon: "general" },
+  { id: "sync", title: "Sync & backup", icon: "sync" },
+];
+const initial = "hud";
+const pane = (id: string) => ({
+  role: "tabpanel" as const,
+  id: `sw-pane-${id}`,
+  "aria-labelledby": `sw-tab-${id}`,
+  tabindex: 0,
+  hidden: id !== initial,
+  class: "sw-pane",
+});
+---
+
+<div class="sw" data-settings>
+  <div class="sw-head">
+    <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+    <button
+      class="sw-icon-button"
+      type="button"
+      data-sidebar-toggle
+      aria-expanded="true"
+      aria-controls="sw-sidebar"
+      aria-label="Hide sidebar"
+    >
+      <Icon name="sidebar" />
+    </button>
+    <div class="sw-title">
+      <span class="sw-overline">ROTA</span>
+      <span class="sw-section" data-sw-title>HUD</span>
+    </div>
+    <span class="sw-profile" aria-hidden="true"><b>W</b><span>Work</span><Icon name="chevronDown" /></span>
+  </div>
+
+  <div class="sw-body">
+    <div class="sw-sidebar" id="sw-sidebar" role="tablist" aria-orientation="vertical" aria-label="Settings sections">
+      {
+        sections.map((s) => (
+          <button
+            type="button"
+            role="tab"
+            class="sw-row"
+            id={`sw-tab-${s.id}`}
+            aria-controls={`sw-pane-${s.id}`}
+            aria-selected={s.id === initial ? "true" : "false"}
+            tabindex={s.id === initial ? 0 : -1}
+            title={s.title}
+            data-title={s.title}
+          >
+            <Icon name={s.icon} />
+            <span>{s.title}</span>
+          </button>
+        ))
+      }
+    </div>
+
+    <div class="sw-page">
+      <section {...pane("devices")}>
+        <p class="sw-lede">Choose what opens the wheel: an Apple trackpad, a ZSA Navigator, or a hotkey.</p>
+        <div class="sw-cards">
+          <div class="card sw-card">
+            <h3 class="card-head"><Icon name="trackpad" />Apple trackpads</h3>
+            <div class="sw-rows">
+              <div class="sw-row-item">
+                <span id="sw-open-with">Open the HUD with</span>
+                <div class="seg" role="radiogroup" aria-labelledby="sw-open-with" data-seg>
+                  <button type="button" role="radio" aria-checked="true" data-label="Tap">Tap</button>
+                  <button type="button" role="radio" aria-checked="false" data-label="Double tap">Double tap</button>
+                  <button type="button" role="radio" aria-checked="false" data-label="Swipe">Swipe</button>
+                </div>
+              </div>
+              <div class="sw-row-item">
+                <label for="sw-tap-click">Tap to click</label>
+                <button type="button" role="switch" class="switch" id="sw-tap-click" aria-checked="true"></button>
+              </div>
+            </div>
+          </div>
+          <div class="card sw-card">
+            <h3 class="card-head"><Icon name="devices" />ZSA Navigator</h3>
+            <p class="card-sub">Use the Navigator trackpad for taps and swipes, and tune how it responds.</p>
+            <div class="sw-rows">
+              <div class="sw-row-item">
+                <span id="sw-radius-label">Tap movement</span>
+                <div class="stepper" data-stepper data-min="10" data-max="60" data-step="5" data-unit=" pt">
+                  <output aria-labelledby="sw-radius-label" aria-live="polite">30 pt</output>
+                  <span class="stepper-buttons">
+                    <button type="button" data-delta="-1" aria-label="Decrease tap movement"><Icon name="minus" /></button>
+                    <button type="button" data-delta="1" aria-label="Increase tap movement"><Icon name="plus" /></button>
+                  </span>
+                </div>
+              </div>
+              <div class="sw-row-item">
+                <label for="sw-hold-drag">Touch and hold to drag</label>
+                <button type="button" role="switch" class="switch" id="sw-hold-drag" aria-checked="true"></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section {...pane("hud")}>
+        <p class="sw-lede">Change how the wheel looks, and set how many tiles each one holds.</p>
+        <div class="sw-cards sw-cards-hud">
+          <div class="card sw-card">
+            <h3 class="card-head"><Icon name="palette" />Appearance</h3>
+            <div class="sw-rows">
+              <div class="sw-row-item">
+                <span id="sw-tiles-label">Tiles</span>
+                <div class="stepper" data-stepper data-min="2" data-max="16" data-step="1" data-unit="" data-preview>
+                  <output aria-labelledby="sw-tiles-label" aria-live="polite">8</output>
+                  <span class="stepper-buttons">
+                    <button type="button" data-delta="-1" aria-label="Fewer tiles"><Icon name="minus" /></button>
+                    <button type="button" data-delta="1" aria-label="More tiles"><Icon name="plus" /></button>
+                  </span>
+                </div>
+              </div>
+              <div class="sw-row-item">
+                <label for="sw-animate">Animate HUD feedback</label>
+                <button type="button" role="switch" class="switch" id="sw-animate" aria-checked="true"></button>
+              </div>
+              <div class="sw-row-item">
+                <label for="sw-center">Put mouse in center of selected app</label>
+                <button type="button" role="switch" class="switch" id="sw-center" aria-checked="false"></button>
+              </div>
+            </div>
+          </div>
+          <div class="sw-preview">
+            <MiniWheel id="sw-mini" lit={1} icons={false} class="sw-mini" />
+            <span class="sw-preview-label" data-preview-label>8 tiles</span>
+          </div>
+        </div>
+      </section>
+
+      <section {...pane("actions")}>
+        <p class="sw-lede">Give an app its own gestures and shortcuts. Chain keystrokes and launches into macros.</p>
+        <div class="sw-cards">
+          <div class="card sw-card">
+            <h3 class="card-head"><Icon name="rules" />Rules per app</h3>
+            <p class="card-sub">They apply while that app is in front.</p>
+            <ul class="sw-list">
+              <li><span class="app-badge" style="--hue:212">X</span>Xcode<span class="muted">3 rules</span></li>
+              <li><span class="app-badge" style="--hue:330">F</span>Figma<span class="muted">2 rules</span></li>
+              <li><span class="app-badge" style="--hue:28">P</span>Preview<span class="muted">1 rule</span></li>
+            </ul>
+          </div>
+          <div class="card sw-card">
+            <h3 class="card-head"><Icon name="keyboard" />Macros</h3>
+            <p class="card-sub">One organizer shows every key, gesture and conflict.</p>
+            <ul class="sw-list">
+              <li>Start work<span class="keys"><kbd>⌃</kbd><kbd>⌥</kbd><kbd>W</kbd></span></li>
+              <li>Screenshot to Preview<span class="keys"><kbd>⌃</kbd><kbd>⌥</kbd><kbd>4</kbd></span></li>
+              <li>Wrap up<span class="keys"><kbd>⌃</kbd><kbd>⌥</kbd><kbd>Q</kbd></span></li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section {...pane("voice")}>
+        <p class="sw-lede">
+          Say a short command. Rota matches it against your own actions and shows the best three.
+          <span class="tag">Paid</span>
+        </p>
+        <div class="sw-cards">
+          <div class="card sw-card">
+            <h3 class="card-head"><Icon name="voice" />Voice mode</h3>
+            <p class="card-sub">Uses your own OpenAI or OpenRouter key. Nothing runs until you confirm.</p>
+            <div class="sw-rows">
+              <div class="sw-row-item">
+                <span>Provider</span>
+                <span class="select" aria-hidden="true">OpenAI<Icon name="chevronUpDown" /></span>
+                <span class="visually-hidden">OpenAI</span>
+              </div>
+              <div class="sw-row-item">
+                <span>Start voice mode</span>
+                <span class="keys"><kbd>⇧</kbd><kbd>⌥</kbd><kbd>Space</kbd></span>
+              </div>
+            </div>
+            <a class="sw-link" href="/pricing/">Voice mode pricing <Icon name="chevronRight" /></a>
+          </div>
+          <div class="voice-hud">
+            <p class="voice-heard"><span class="visually-hidden">Example: you say </span>“open Slack”</p>
+            <ol>
+              <li class="hot"><span>Slack</span><kbd>1</kbd></li>
+              <li><span>#general</span><kbd>2</kbd></li>
+              <li><span>Start work</span><kbd>3</kbd></li>
+            </ol>
+          </div>
+        </div>
+      </section>
+
+      <section {...pane("pointer")}>
+        <p class="sw-lede">Pointer speed and scrolling for the Navigator, in layers you switch with a key.</p>
+        <div class="sw-cards">
+          <div class="card sw-card">
+            <h3 class="card-head"><Icon name="layers" />Pointer layer</h3>
+            <div class="sw-rows">
+              <div class="sw-row-item">
+                <span id="sw-layer">Layer</span>
+                <div class="seg" role="radiogroup" aria-labelledby="sw-layer" data-seg>
+                  <button type="button" role="radio" aria-checked="true" data-label="Normal">Normal</button>
+                  <button type="button" role="radio" aria-checked="false" data-label="Precision">Precision</button>
+                </div>
+              </div>
+              <div class="sw-row-item">
+                <label for="sw-kinetic">Kinetic scrolling</label>
+                <button type="button" role="switch" class="switch" id="sw-kinetic" aria-checked="true"></button>
+              </div>
+            </div>
+          </div>
+          <div class="card sw-card">
+            <h3 class="card-head"><Icon name="profiles" />Profiles</h3>
+            <p class="card-sub">Keep a work setup and a home setup, each with its own HUDs, gestures and shortcuts.</p>
+            <ul class="sw-list">
+              <li><span class="app-badge plain">W</span>Work<Icon name="check" class="check" /></li>
+              <li><span class="app-badge plain">H</span>Home</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section {...pane("general")}>
+        <p class="sw-lede">Startup, updates, and the local tools allowed to change your setup.</p>
+        <div class="sw-cards">
+          <div class="card sw-card">
+            <h3 class="card-head"><Icon name="update" />Updates</h3>
+            <p class="card-sub">Rota checks for a new version once a day and installs it in place when you say so.</p>
+            <div class="sw-rows">
+              <div class="sw-row-item">
+                <label for="sw-login">Launch at login</label>
+                <button type="button" role="switch" class="switch" id="sw-login" aria-checked="true"></button>
+              </div>
+              <div class="sw-row-item">
+                <label for="sw-daily">Check for updates daily</label>
+                <button type="button" role="switch" class="switch" id="sw-daily" aria-checked="true"></button>
+              </div>
+            </div>
+          </div>
+          <div class="card sw-card">
+            <h3 class="card-head"><Icon name="terminal" />Local agents</h3>
+            <p class="card-sub">Let Claude Code or another MCP client on your Mac edit your tiles and bookmarks.</p>
+            <div class="sw-rows">
+              <div class="sw-row-item">
+                <label for="sw-agents">Allow local agents</label>
+                <button type="button" role="switch" class="switch" id="sw-agents" aria-checked="false"></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section {...pane("sync")}>
+        <p class="sw-lede">Encrypted sync between your Macs, or a plain settings file in a folder you pick.</p>
+        <div class="sw-cards">
+          <div class="card sw-card">
+            <h3 class="card-head"><Icon name="sync" />Sync</h3>
+            <div class="sw-rows">
+              <div class="sw-row-item">
+                <span id="sw-sync-mode">Keep settings in</span>
+                <div class="seg" role="radiogroup" aria-labelledby="sw-sync-mode" data-seg>
+                  <button type="button" role="radio" aria-checked="true" data-label="Rota Sync">Rota Sync</button>
+                  <button type="button" role="radio" aria-checked="false" data-label="A folder">A folder</button>
+                </div>
+              </div>
+              <div class="sw-row-item">
+                <span>Status</span>
+                <span class="status-dot">Up to date · 2 Macs</span>
+              </div>
+            </div>
+          </div>
+          <div class="card sw-card">
+            <h3 class="card-head"><Icon name="download" />Backup and updates</h3>
+            <p class="card-sub">Export everything to one file, or fetch the newest Rota now.</p>
+            <div class="sw-buttons">
+              <a class="button secondary small" href="/download/">Download latest</a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <div class="sw-foot">
+    <span data-site-version>Rota</span>
+    <span>Changes save automatically</span>
+  </div>
+</div>
+
+<script>
+  import "../scripts/settings-window";
+</script>

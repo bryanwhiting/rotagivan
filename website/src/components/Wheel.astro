@@ -1,47 +1,157 @@
 ---
-// The home page's working HUD wheel. The main wheel is rendered here so it is
-// on screen before any script runs; src/scripts/wheel.ts takes over from there.
-import { intro, root, sectorPath, tilePosition } from "../scripts/wheel-data";
+// The home page's working HUD, drawn as the app's Air theme: a graphite
+// liquid-glass disk over a desktop, hairline tiles and a light-blue glass
+// lens that glides to the tile you aim at. The main wheel is rendered here so
+// it is on screen before any script runs; src/scripts/wheel.ts takes over.
+import { SIZE, OUTER, intro, root, tilePath, lensPath, tilePosition, iconMarkup, hubIcons } from "../scripts/wheel-data";
+const count = root.length;
+const c = SIZE / 2;
+const events = [
+  { day: 0, top: 14, height: 16, tone: "teal" },
+  { day: 0, top: 50, height: 22, tone: "violet" },
+  { day: 1, top: 30, height: 14, tone: "amber" },
+  { day: 1, top: 62, height: 18, tone: "blue" },
+  { day: 2, top: 10, height: 26, tone: "blue" },
+  { day: 2, top: 58, height: 14, tone: "teal" },
+  { day: 3, top: 36, height: 20, tone: "rose" },
+  { day: 4, top: 18, height: 14, tone: "amber" },
+  { day: 4, top: 48, height: 26, tone: "violet" },
+];
 ---
 
 <div class="hud" data-hud>
-  <div
-    class="hud-wheel"
-    data-wheel
-    role="group"
-    aria-label="Rota wheel demo. Choose a tile, or press 1 to 8. Escape goes back."
-  >
-    <svg class="hud-plate" viewBox="0 0 400 400" aria-hidden="true">
-      <g data-sectors>
-        {root.map((_, i) => <path d={sectorPath(i, root.length)} data-i={i} />)}
-      </g>
-    </svg>
-    <div data-tiles>
-      {
-        root.map((tile, i) => (
-          <button type="button" class="hud-tile" data-i={i} aria-pressed="false" style={tilePosition(i, root.length)}>
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d={tile.icon} />
-            </svg>
-            <span>{tile.label}</span>
-          </button>
-        ))
-      }
+  <div class="desk" data-desk>
+    <div class="desk-windows" aria-hidden="true">
+      <div class="win win-back">
+        <div class="win-bar">
+          <span class="lights idle"><i></i><i></i><i></i></span>
+          <span class="win-title">Calendar</span>
+        </div>
+        <div class="cal">
+          {["Mon", "Tue", "Wed", "Thu", "Fri"].map((day) => <span class="cal-day">{day}</span>)}
+          <div class="cal-grid">
+            {
+              events.map((e) => (
+                <i
+                  class={`cal-event ${e.tone}`}
+                  style={`left:${e.day * 20 + 1}%;top:${e.top}%;height:${e.height}%`}
+                />
+              ))
+            }
+          </div>
+        </div>
+      </div>
+      <div class="win win-front" data-front-window>
+        <div class="win-bar">
+          <span class="lights"><i></i><i></i><i></i></span>
+          <span class="win-url">q4-plan.doc</span>
+        </div>
+        <div class="win-page">
+          <i class="win-hero"></i>
+          <i class="win-line w80"></i>
+          <i class="win-line w60"></i>
+          <i class="win-line w70"></i>
+          <i class="win-line w40"></i>
+        </div>
+      </div>
     </div>
-    <button type="button" class="hud-hub" data-hub aria-label="Rota: reset the demo">
-      <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M35 8 16 35h15l-3 21 21-29H34z"></path></svg>
-      <span data-hub-label>Rota</span>
-    </button>
+
+    <div class="hud-anchor" data-anchor>
+      <div class="hud-ripple tap" data-ripple aria-hidden="true"><i></i><i></i></div>
+      <div
+        class="hud-wheel arriving"
+        data-wheel
+        role="group"
+        aria-label="Rota wheel demo. Choose a tile, or press 1 to 8. Escape goes back."
+      >
+        <div class="hud-glass" aria-hidden="true"></div>
+        <div class="hud-lens" data-lens aria-hidden="true">
+          <svg viewBox={`0 0 ${SIZE} ${SIZE}`} focusable="false">
+            <defs>
+              <radialGradient id="lens-glow" cx={c} cy={c} r={OUTER} gradientUnits="userSpaceOnUse">
+                <stop offset="0.53" stop-color="#94ccff" stop-opacity="0.55"></stop>
+                <stop offset="1" stop-color="#94ccff" stop-opacity="0.18"></stop>
+              </radialGradient>
+              <linearGradient id="lens-body" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#fff" stop-opacity="0.16"></stop>
+                <stop offset="0.5" stop-color="#94ccff" stop-opacity="0.1"></stop>
+                <stop offset="1" stop-color="#fff" stop-opacity="0.04"></stop>
+              </linearGradient>
+              <linearGradient id="lens-edge" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#fff" stop-opacity="0.55"></stop>
+                <stop offset="0.5" stop-color="#94ccff" stop-opacity="0.35"></stop>
+                <stop offset="1" stop-color="#fff" stop-opacity="0.1"></stop>
+              </linearGradient>
+              <filter id="lens-blur" x="-50%" y="-50%" width="200%" height="200%">
+                <feGaussianBlur stdDeviation="7"></feGaussianBlur>
+              </filter>
+            </defs>
+            <path data-lens-shape d={lensPath(count)} fill="url(#lens-glow)" filter="url(#lens-blur)"></path>
+            <path data-lens-shape d={lensPath(count)} fill="url(#lens-body)"></path>
+            <path data-lens-shape d={lensPath(count)} fill="none" stroke="url(#lens-edge)" stroke-width="0.8"></path>
+          </svg>
+        </div>
+        <svg class="hud-sectors" viewBox={`0 0 ${SIZE} ${SIZE}`} aria-hidden="true" focusable="false">
+          <defs>
+            <linearGradient id="hud-rim" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#fff" stop-opacity="0.55"></stop>
+              <stop offset="0.35" stop-color="#fff" stop-opacity="0.06"></stop>
+              <stop offset="0.65" stop-color="#fff" stop-opacity="0.1"></stop>
+              <stop offset="1" stop-color="#fff" stop-opacity="0.3"></stop>
+            </linearGradient>
+          </defs>
+          <g data-crumbs></g>
+          <g data-sectors>
+            {root.map((_, i) => <path d={tilePath(i, count)} data-i={i} />)}
+          </g>
+          <circle class="hud-rim" cx={c} cy={c} r={c - 0.5} stroke="url(#hud-rim)"></circle>
+          <circle class="hud-rim-inner" cx={c} cy={c} r={c - 3.25}></circle>
+        </svg>
+        <div class="hud-tiles" data-tiles>
+          {
+            root.map((tile, i) => (
+              <button
+                type="button"
+                class="hud-tile"
+                data-i={i}
+                aria-pressed="false"
+                style={tilePosition(i, count)}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true" set:html={iconMarkup(tile)} />
+                <span>{tile.label}</span>
+                {tile.children && <span class="visually-hidden">, opens a wheel</span>}
+                {tile.children && <i class="hud-more" aria-hidden="true" style={`--a:${(i * 360) / count}deg`} />}
+              </button>
+            ))
+          }
+        </div>
+        <button type="button" class="hud-hub" data-hub aria-label="Close the wheel">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path data-hub-icon d={hubIcons.close}></path></svg>
+          <span data-level>01</span>
+        </button>
+      </div>
+      <button type="button" class="hud-reopen" data-reopen hidden>
+        <span class="hud-reopen-dot" aria-hidden="true"></span>
+        <span>Open the wheel</span>
+      </button>
+      <svg class="hud-cursor" data-cursor viewBox="0 0 18 22" aria-hidden="true" focusable="false">
+        <path d="M1 1v17.2l4.4-4.2 3 6.6 3-1.4-3-6.4 6-.3z"></path>
+      </svg>
+    </div>
   </div>
+
   <div class="hud-readout">
     <div class="hud-readout-text" role="status" aria-live="polite" aria-atomic="true">
-      <p class="hud-readout-title"><span data-title>{intro.title}</span><span class="tag" data-paid hidden>Paid</span></p>
+      <p class="hud-readout-title"><span data-title>{intro.title}</span><span class="tag glass" data-paid hidden>Paid</span></p>
       <p data-body>{intro.body}</p>
       <p class="hud-result" data-result></p>
     </div>
-    <div class="hud-screen" data-screen hidden aria-hidden="true"><i data-frame></i></div>
+    <p class="hud-keys" aria-hidden="true">
+      <span><kbd>1</kbd>–<kbd>8</kbd> choose</span>
+      <span><kbd>esc</kbd> back</span>
+      <span class="hud-keys-note">A simulation. Nothing opens on your Mac.</span>
+    </p>
   </div>
-  <p class="hud-note">A simulation in your browser. Nothing opens on your Mac.</p>
 </div>
 
 <script>

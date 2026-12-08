@@ -1,14 +1,16 @@
 ---
 import Layout from "../layouts/Layout.astro";
 import DownloadButton from "../components/DownloadButton.astro";
+import Icon from "../components/Icon.astro";
 ---
 
 <Layout
   title="Download Rota for Mac"
   description="Download the latest Rota for macOS. Open the disk image, drag Rota to Applications, and grant Accessibility."
 >
-  <div class="wrap">
-    <section class="page-hero">
+  <div class="wrap narrow page">
+    <section class="page-head">
+      <span class="overline">Download</span>
       <h1>Download Rota</h1>
       <p class="lede">
         One disk image. Drag it to Applications and Rota lives in your
@@ -16,14 +18,28 @@ import DownloadButton from "../components/DownloadButton.astro";
       </p>
     </section>
 
-    <div class="card download-panel">
-      <DownloadButton withVersion variant="large" label="Download Rota" />
-      <p class="fineprint" data-published hidden></p>
+    <div class="card app-card">
+      <div class="app-card-main">
+        <img class="app-icon" src="/favicon.svg" width="64" height="64" alt="" />
+        <div>
+          <h2>Rota</h2>
+          <p>A radial HUD for your Mac. <span data-published hidden></span></p>
+        </div>
+        <DownloadButton withVersion variant="large" label="Download Rota" />
+      </div>
+      <div class="whats-new" data-whats-new hidden>
+        <h3>What’s new in <span data-whats-new-version></span></h3>
+        <ul class="notes" data-whats-new-list></ul>
+      </div>
+      <p class="app-card-foot">
+        <span>Free · Voice mode is an optional paid extra</span>
+        <a href="/changelog/">Release notes <Icon name="chevronRight" /></a>
+      </p>
     </div>
 
-    <section class="section" aria-labelledby="install-heading">
+    <section class="page-section" aria-labelledby="install-heading">
       <h2 id="install-heading">Install in three steps</h2>
-      <ol class="steps" aria-label="Install steps">
+      <ol class="card steps" aria-label="Install steps">
         <li>
           <span>
             Open the disk image and drag <b>Rota</b> onto the <b>Applications</b> folder.
@@ -60,64 +76,75 @@ import DownloadButton from "../components/DownloadButton.astro";
       </p>
     </section>
 
-    <section class="section verify" aria-labelledby="verify-heading">
+    <section class="page-section verify" aria-labelledby="verify-heading">
       <h2 id="verify-heading">Verify the download</h2>
-      <details>
-        <summary>Check the SHA-256 checksum</summary>
-        <dl>
-          <dt>File</dt>
-          <dd><code data-file-name>Rota.dmg</code></dd>
-          <dt>SHA-256</dt>
-          <dd>
-            <code data-sha256>
-              <a href="/latest.json">see latest.json</a>
-            </code>
-          </dd>
-        </dl>
-        <p>Run this in Terminal and compare the output with the checksum above.</p>
-        <pre><code>shasum -a 256 ~/Downloads/<span data-file-name>Rota.dmg</span></code></pre>
-      </details>
+      <div class="card disclosures">
+        <details>
+          <summary>Check the SHA-256 checksum</summary>
+          <dl>
+            <dt>File</dt>
+            <dd><code data-file-name>Rota.dmg</code></dd>
+            <dt>SHA-256</dt>
+            <dd>
+              <code data-sha256>
+                <a href="/latest.json">see latest.json</a>
+              </code>
+            </dd>
+          </dl>
+          <p>Run this in Terminal and compare the output with the checksum above.</p>
+          <pre><code>shasum -a 256 ~/Downloads/<span data-file-name>Rota.dmg</span></code></pre>
+        </details>
+      </div>
     </section>
 
-    <section class="section" aria-labelledby="faq-heading">
+    <section class="page-section" aria-labelledby="faq-heading">
       <h2 id="faq-heading">Questions</h2>
-      <details>
-        <summary>Which Macs does it support?</summary>
-        <p>
-          macOS 13 or later on Apple silicon. The download above lists the
-          minimum macOS and architecture for the current build.
-        </p>
-      </details>
-      <details>
-        <summary>Why does it need Accessibility?</summary>
-        <p>
-          Rota sends the keystrokes you configure, reads trackpad input
-          and moves windows. macOS requires Accessibility for that, and you
-          can revoke it any time in System Settings.
-        </p>
-      </details>
-      <details>
-        <summary>What stays on my Mac?</summary>
-        <p>
-          Gestures, hotkeys, macros and HUDs run locally. Voice mode sends
-          audio to the provider you configure with your own API key. Sync
-          uploads your settings only if you sign in. The daily update check
-          downloads <a href="/latest.json">latest.json</a> from this site.
-        </p>
-      </details>
-      <details>
-        <summary>Is there a zip instead of a disk image?</summary>
-        <p>
-          Yes. Each release also ships as a zip for scripted installs:
-          <a href="/latest.json" data-zip-link>see latest.json</a>.
-        </p>
-      </details>
+      <div class="card disclosures">
+        <details>
+          <summary>Which Macs does it support?</summary>
+          <p>
+            macOS 13 or later on Apple silicon. The download above lists the
+            minimum macOS and architecture for the current build.
+          </p>
+        </details>
+        <details>
+          <summary>Why does it need Accessibility?</summary>
+          <p>
+            Rota sends the keystrokes you configure, reads trackpad input
+            and moves windows. macOS requires Accessibility for that, and you
+            can revoke it any time in System Settings.
+          </p>
+        </details>
+        <details>
+          <summary>What stays on my Mac?</summary>
+          <p>
+            Gestures, hotkeys, macros and HUDs run locally. Voice mode sends
+            audio to the provider you configure with your own API key. Sync
+            uploads your settings only if you sign in. The daily update check
+            downloads <a href="/latest.json">latest.json</a> from this site.
+          </p>
+        </details>
+        <details>
+          <summary>Is there a zip instead of a disk image?</summary>
+          <p>
+            Yes. Each release also ships as a zip for scripted installs:
+            <a href="/latest.json" data-zip-link>see latest.json</a>.
+          </p>
+        </details>
+        <details>
+          <summary>What changed in each version?</summary>
+          <p>
+            Every published build and its notes are on the
+            <a href="/changelog/">changelog</a>.
+          </p>
+        </details>
+      </div>
     </section>
   </div>
 </Layout>
 
 <script>
-  import { getLatest, absoluteUrl, fileName } from "../scripts/latest";
+  import { getLatest, absoluteUrl, fileName, releaseDate, releaseNotes } from "../scripts/latest";
 
   getLatest().then((m) => {
     if (!m) return;
@@ -135,12 +162,24 @@ import DownloadButton from "../components/DownloadButton.astro";
     }
 
     const published = document.querySelector<HTMLElement>("[data-published]");
-    if (published && m.publishedAt) {
-      const date = new Date(m.publishedAt);
-      if (!Number.isNaN(date.getTime())) {
-        published.textContent = `Released ${date.toLocaleDateString(undefined, { dateStyle: "medium" })}.`;
-        published.hidden = false;
-      }
+    const date = releaseDate(m.publishedAt);
+    if (published && date) {
+      published.textContent = `Released ${date}.`;
+      published.hidden = false;
+    }
+
+    const notes = releaseNotes(m);
+    const whatsNew = document.querySelector<HTMLElement>("[data-whats-new]");
+    if (whatsNew && notes.length) {
+      whatsNew.querySelector("[data-whats-new-version]")!.textContent = m.version;
+      whatsNew.querySelector("[data-whats-new-list]")!.replaceChildren(
+        ...notes.map((note) => {
+          const item = document.createElement("li");
+          item.textContent = note;
+          return item;
+        }),
+      );
+      whatsNew.hidden = false;
     }
   });
 </script>

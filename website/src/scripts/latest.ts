@@ -12,6 +12,8 @@ export type Manifest = {
   signing?: "development" | "developer-id";
   notarized?: boolean;
   publishedAt?: string;
+  /** Short plain-text release notes, newest release's own. Optional. */
+  notes?: string[];
 };
 
 let pending: Promise<Manifest | null> | undefined;
@@ -39,4 +41,17 @@ export function architectureLabel(architectures: string[]): string {
   return architectures
     .map((a) => (a === "arm64" ? "Apple silicon (arm64)" : a === "x86_64" ? "Intel (x86_64)" : a))
     .join(" + ");
+}
+
+/** A manifest's notes as clean strings; anything else in the field is ignored. */
+export function releaseNotes(m: Pick<Manifest, "notes">): string[] {
+  if (!Array.isArray(m.notes)) return [];
+  return m.notes.filter((n): n is string => typeof n === "string").map((n) => n.trim()).filter(Boolean);
+}
+
+/** "Oct 16, 2026" in the reader's locale, or null for a missing or bad date. */
+export function releaseDate(iso: string | undefined): string | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? null : date.toLocaleDateString(undefined, { dateStyle: "medium" });
 }

@@ -268,3 +268,88 @@ test("no release yet is a clean 404", async () => {
   assert.equal((await call(env, "/latest.json")).status, 404);
   assert.equal((await call(env, "/api/unknown")).status, 404);
 });
+
+test("releases.json lists every release manifest, newest first, on the asked host", async () => {
+  const release = (version, build, extra = {}) => ({
+    version,
+    build,
+    url: `https://rota.example/releases/Rota-${version}-${build}.dmg`,
+    zip: { url: `https://rota.example/releases/Rota-${version}-${build}.zip`, sha256: "ab" },
+    ...extra,
+  });
+  const newest = release("1.2.0", "230", { publishedAt: "2026-12-01T10:00:00Z", notes: ["Glass HUD.", "Faster sync."] });
+  const middle = release("1.1.219", "221", { publishedAt: "2026-11-02T10:00:00+00:00" });
+  // Legacy manifests use the old product name and may lack publishedAt.
+  const legacy = release("1.1.218", "220");
+  const legacyOlder = release("1.1.9", "12");
+  const { env } = await makeEnv({
+    REDIRECT_HOSTS: "old.example",
+    RELEASES: fakeR2(
+      {
+        "latest.json": JSON.stringify(newest),
+        "releases/Rota-1.1.219-221.json": JSON.stringify(middle),
+        "releases/Rotagivan-1.1.218-220.json": JSON.stringify(legacy),
+        "releases/Rota-1.2.0-230.json": JSON.stringify(newest),
+        "releases/Rotagivan-1.1.9-12.json": JSON.stringify(legacyOlder),
+        "releases/Rota-1.2.0-230.dmg": "dmg-bytes",
+        "releases/Rota-1.2.0-230.zip": "zip-bytes",
+        "releases/broken.json": "{not json",
+        "releases/list.json": "[1, 2]",
+        "other/Rota-9.9.9-999.json": JSON.stringify(release("9.9.9", "999")),
+      },
+      { pageSize: 2 },
+    ),
+  });
+
+  const response = await call(env, "/releases.json");
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "public, max-age=60");
+  assert.match(response.headers.get("content-type"), /^application\/json/);
+  const { releases } = await response.json();
+  assert.deepEqual(
+    releases.map((r) => `${r.version}-${r.build}`),
+    ["1.2.0-230", "1.1.219-221", "1.1.218-220", "1.1.9-12"],
+  );
+  assert.deepEqual(releases[0], newest, "manifests pass through unchanged on the canonical host");
+  assert.deepEqual(releases[0].notes, ["Glass HUD.", "Faster sync."]);
+  assert.equal(releases[1].notes, undefined, "notes stay optional");
+
+  // Like /latest.json, an alias host gets download URLs on that same host.
+  const old = await worker.fetch(new Request("https://old.example/releases.json"), env);
+  assert.equal(old.status, 200, "a service path, not redirected");
+  const rehosted = (await old.json()).releases;
+  assert.equal(rehosted[2].url, "https://old.example/releases/Rota-1.1.218-220.dmg");
+  assert.equal(rehosted[2].zip.url, "https://old.example/releases/Rota-1.1.218-220.zip");
+
+  const head = await call(env, "/releases.json", { method: "HEAD" });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), "");
+  assert.equal((await call(env, "/releases.json", { method: "POST" })).status, 404, "falls through to assets");
+});
+
+test("releases.json is an empty list before anything is published", async () => {
+  const { env } = await makeEnv();
+  const response = await call(env, "/releases.json");
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { releases: [] });
+});
+
+test("release ordering falls back to version, then build, when dates are missing or equal", async () => {
+  const { newestFirst, compareVersions } = await import("../worker/releases.js");
+  assert.ok(compareVersions("1.10.0", "1.9.9") > 0);
+  assert.ok(compareVersions("1.1.218", "1.1.218") === 0);
+  assert.ok(compareVersions("220", "99") > 0);
+  const sorted = [
+    { version: "1.1.9", build: "12" },
+    { version: "1.1.10", build: "15" },
+    { version: "1.1.10", build: "16" },
+    { version: "1.0.0", build: "1", publishedAt: "2026-01-01T00:00:00Z" },
+    { version: "0.9.0", build: "1", publishedAt: "2026-02-01T00:00:00Z" },
+  ].sort(newestFirst);
+  assert.deepEqual(
+    sorted.map((r) => `${r.version}-${r.build}`).slice(0, 3),
+    ["1.1.10-16", "1.1.10-15", "1.1.9-12"],
+  );
+  const dated = sorted.filter((r) => r.publishedAt).map((r) => r.version);
+  assert.deepEqual(dated, ["0.9.0", "1.0.0"], "a later publishedAt wins over a higher version");
+});

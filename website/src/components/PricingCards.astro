@@ -7,32 +7,33 @@ import { voicePrice } from "../pricing";
   <article class="card price-card">
     <span class="overline">Rota</span>
     <h2>Everything but voice</h2>
-    <p class="price">Free.</p>
-    <ul>
+    <p class="price">Free</p>
+    <ul class="checklist">
       <li>Radial HUD launcher with nested groups</li>
       <li>Window tiling, Chrome tabs and Slack channels</li>
       <li>Macros, keybindings, profiles and layers</li>
       <li>Apple trackpad and ZSA Navigator gestures</li>
       <li>Settings sync between your Macs</li>
     </ul>
+    <p class="fineprint">No account needed. macOS 13 or later on Apple silicon.</p>
     <a class="button secondary" href="/download/">Download for Mac</a>
   </article>
   <article class="card price-card featured">
-    <span class="overline">Voice mode</span>
+    <span class="overline">Voice mode <span class="tag">Paid</span></span>
     <h2>Talk to your Mac</h2>
     <p class="price">
       {voicePrice.amount}<small>{voicePrice.period}</small>
     </p>
-    <ul>
+    <ul class="checklist">
       <li>Speak a command, pick from the top three matches</li>
       <li>Matches your own apps, macros and HUD actions</li>
       <li>Nothing runs until you confirm</li>
       <li>Use it on up to three of your Macs</li>
     </ul>
-    <VoiceCheckout />
     <p class="fineprint">
       {voicePrice.note} Voice mode uses your own OpenRouter or OpenAI API
       key; provider charges are billed by them.
     </p>
+    <VoiceCheckout />
   </article>
 </div>

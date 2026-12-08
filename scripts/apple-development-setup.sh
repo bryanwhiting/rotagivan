@@ -93,10 +93,11 @@ install_xcode() {
 
 use_identity() {
   local name=${1:-} names; names=$(identities)
+  local -a list; list=(${(f)names})
   if [[ -z $name ]]; then
-    [[ -n $names ]] || die "no Apple Development identity in the Keychain (run: certificate)"
-    (( ${#${(f)names}} == 1 )) || die "several identities; name one:"$'\n'"$names"
-    name=$names
+    (( ${#list} )) || die "no Apple Development identity in the Keychain (run: certificate)"
+    (( ${#list} == 1 )) || die "several identities; name one:"$'\n'"$names"
+    name=$list[1]
   fi
   print -- "$names" | grep -qxF -- "$name" || die "not a valid Apple Development identity in the Keychain: $name"
   local team; team=$(team_of "$name")

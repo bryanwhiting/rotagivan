@@ -136,6 +136,7 @@ sources=(
   "$script_dir/AccessibilitySetup.swift"
   "$script_dir/OnboardingView.swift"
   "$script_dir/UpdateChecker.swift"
+  "$script_dir/UpdateButton.swift"
   "$script_dir/Uninstaller.swift"
   "$script_dir/MCPProtocol.swift"
   "$script_dir/MCPSettingsTools.swift"

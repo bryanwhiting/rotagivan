@@ -297,6 +297,7 @@ struct ContentView: View {
                 sidebarRow(section.0, icon: section.1, index: index)
             }
             Spacer()
+            SidebarUpdateButton(collapsed: sidebarCollapsed)
         }
         .padding(sidebarCollapsed ? RotaTokens.Space.m : RotaTokens.Space.l).padding(.top, RotaTokens.Space.xs)
         .frame(width: sidebarCollapsed ? 56 : 196)

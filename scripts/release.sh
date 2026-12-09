@@ -67,7 +67,7 @@ name="Rota-$version-$build"
 out="$repo/release/$version-$build"
 step "Packaging $name (${architectures[*]})"
 rm -rf "$out"
-mkdir -p "$out/stage" "$out/dmg"
+mkdir -p "$out/stage"
 staged="$out/stage/Rota.app"
 ditto "$app" "$staged"
 
@@ -130,9 +130,8 @@ team=$(print -r -- "$signature" | sed -n 's/^TeamIdentifier=//p')
 zip="$out/$name.zip"
 dmg="$out/$name.dmg"
 ditto -c -k --sequesterRsrc --keepParent "$staged" "$zip"
-ditto "$staged" "$out/dmg/Rota.app"
-ln -s /Applications "$out/dmg/Applications"
-hdiutil create -quiet -volname "Rota $version" -srcfolder "$out/dmg" -fs HFS+ -format UDZO -ov "$dmg"
+# The drag-to-install window: Rota, an arrow, and Applications.
+"$repo/scripts/make-dmg.sh" "$staged" "$dmg" "Rota $version"
 if [[ $signing == developer-id ]]; then
   codesign --force --timestamp --sign "$DEVELOPER_ID" "$dmg"
   if (( ${#notary_auth} )); then
@@ -143,7 +142,7 @@ if [[ $signing == developer-id ]]; then
     notarized=true
   fi
 fi
-rm -rf "$out/stage" "$out/dmg"
+rm -rf "$out/stage"
 
 # Release notes: RELEASE_NOTES_FILE, else the body of the annotated v* tag on
 # the built commit (scripts/tag-release.sh writes one line per note).

@@ -31,7 +31,11 @@ A future distribution workflow should:
 Releases are cut with `scripts/tag-release.sh` and built by GitHub Actions
 (`.github/workflows/release.yml`, see [release.md](release.md)), which runs
 `scripts/release.sh`: it builds with `Rota/build.sh`, then packages
-`Rota-<version>-<build>.dmg` (drag-to-Applications) and `.zip`. It uploads
+`Rota-<version>-<build>.dmg` and `.zip`. The disk image opens to the
+familiar install window: Rota, an arrow, and the Applications folder
+(`scripts/make-dmg.sh`; the layout is written by a pinned `dmgbuild`, run
+through `uv` or Python 3.10+, and the background is drawn by
+`scripts/dmg-background.swift`). It uploads
 them to the private `rotagivan-releases` R2 bucket and publishes
 `latest.json`. The `rotagivan-website` Worker serves:
 

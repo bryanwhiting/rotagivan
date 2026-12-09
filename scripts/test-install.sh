@@ -86,6 +86,12 @@ for round in {1..$rounds}; do
   else
     bad "no Applications shortcut to drag onto"
   fi
+  # scripts/make-dmg.sh: the window layout (.DS_Store) and its background.
+  if [[ -f $mount/.DS_Store && -f $mount/.background.tiff ]]; then
+    ok "drag-to-install window layout present"
+  else
+    bad "no drag-to-install window layout (.DS_Store and .background.tiff)"
+  fi
 
   if (( ${#app} == 1 )); then
     installed="$dir/Applications/${app[1]:t}"

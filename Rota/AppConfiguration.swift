@@ -219,8 +219,14 @@ private indirect enum ConfigurationValue: Codable {
         switch self {
         case .object(let values):
             let allowed: String
-            switch key {
+            // A customized built-in HUD default is keyed by its group, and some group
+            // names ("windowManager", "actions") are also names of other sections.
+            let role = path.hasSuffix(".builtInDefaults." + key) ? "builtInDefaultLayout" : key
+            switch role {
             case "": allowed = "formatVersion settings shortcuts profiles activeConfigurationID"
+            case "builtInDefaults": allowed = ExplorerReservedGroup.allCases.map(\.rawValue).joined(separator: " ")
+            case "builtInDefaultLayout": allowed = "favorites slotCount recentSources"
+            case "recentSources": allowed = "apps chromeTabs slackChannels"
             case "profiles": allowed = "id name settings shortcuts"
             case "devices": allowed = "navigatorEnabled appleEnabled shareTapActions appleLayerGestures"
             case "settings": allowed = "websiteBookmarks applicationCommands actionVocabulary actionBindings enabled launchAtLogin searchChromeHistory normal precision pointerMotion pointerCoastBaseline navigatorDragging navigatorRegripBaseline gestures oneFingerTap twoFingerTap additionalProfiles removedLayerIDs profileNames profileGestures customTapProfiles defaultProfileID sliderBaselines sliderBaselineRevision appOverrides appExplorer devices navigatorTapCalibration appleTapCalibration hotkeyDictionary"
@@ -229,7 +235,7 @@ private indirect enum ConfigurationValue: Codable {
             case "hotkeyDictionary": allowed = "id name shortcut steps stepDelayMilliseconds sequence activationShortcut packName appBundleID appName website"
             case "sequence": allowed = "kind shortcut bundleID appName text"
             case "navigatorTapCalibration", "appleTapCalibration": allowed = "doubleTapInterval tripleTapFirstInterval tripleTapSecondInterval singleSwipeWindow singleSwipeDuration doubleSwipeWindow"
-            case "appExplorer": allowed = "actionBindings defaultMode favorites holdShortcut holdLayers theme animationsEnabled centerCursorOnAppSwitch slotCount windowManager swipeDirection invertPickerDirection voiceAutoDecide voiceAutoStart voiceAutoSelect"
+            case "appExplorer": allowed = "actionBindings builtInDefaults defaultMode favorites holdShortcut holdLayers theme animationsEnabled centerCursorOnAppSwitch slotCount windowManager swipeDirection invertPickerDirection voiceAutoDecide voiceAutoStart voiceAutoSelect"
             case "windowManager": allowed = "actionBindings layout layers shortcuts favorites slotCount"
             case "layers", "holdLayers": allowed = "builtIn actionBindings id name position holdShortcut favorites windowLayout slotCount activation windowTilesConfigured launchShortcut appBundleID appName computers"
             case "favorites", "children": allowed = "actionBindings direction bundleID name url iconSymbol children groupMode action shortcut activationShortcut holdLayers slotCount showsWindows windowPlacement"

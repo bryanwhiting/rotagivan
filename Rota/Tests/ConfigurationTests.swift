@@ -88,6 +88,25 @@ struct ConfigurationTests {
             "Built-in HUD assignments must survive manual YAML save/load")
         let builtInFingerprintMatches = try restoredBuiltIns.syncFingerprint() == builtInConfig.syncFingerprint()
         precondition(builtInFingerprintMatches)
+        // Customized built-in HUD defaults survive YAML save/load and sync. A group
+        // name ("actions") can also name another section.
+        var customDefaults = builtInMap
+        customDefaults.builtInDefaults = [
+            ExplorerReservedGroup.actions.rawValue: HUDDefaultLayout(
+                favorites: Array((ExplorerReservedGroup.actions.tile(at: .up).children ?? []).prefix(3)), slotCount: 8),
+            ExplorerReservedGroup.recentAppsAndTabs.rawValue: HUDDefaultLayout(
+                slotCount: 12, recentSources: RecentPlaceSources(apps: true, chromeTabs: false, slackChannels: false)),
+            ExplorerReservedGroup.mediaControls.rawValue: HUDDefaultLayout(slotCount: 4),
+        ]
+        precondition(!(customDefaults.builtInDefaults?[ExplorerReservedGroup.actions.rawValue]?.favorites.isEmpty ?? true))
+        var customDefaultsConfig = factory
+        customDefaultsConfig.settings.appExplorer = customDefaults
+        let restoredDefaults = try AppConfiguration.parse(customDefaultsConfig.yaml())
+        precondition(restoredDefaults.settings.appExplorer == customDefaults,
+            "Customized built-in HUD defaults must survive YAML save/load and sync")
+        var unknownGroup = customDefaultsConfig
+        unknownGroup.settings.appExplorer?.builtInDefaults?["notAGroup"] = HUDDefaultLayout()
+        do { _ = try AppConfiguration.parse(unknownGroup.yaml()); fatalError("Accepted an unknown built-in HUD group") } catch {}
         var macroConfig = factory
         let firstStep = RecordedShortcut(keyCode: 8, modifiers: 1 << 20, keyLabel: "C")
         let macro = NamedHotkey(name: "Copy then paste", shortcut: firstStep,

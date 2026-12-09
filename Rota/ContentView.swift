@@ -754,6 +754,7 @@ struct ContentView: View {
                 }
             }
             MCPSettingsCard()
+            UninstallSettingsCard(stopDevices: { hid.stop() })
             Text("Rota is an independent, editable implementation. Quit ZSA Navigator before using Rota’s Navigator driver. Apple trackpad actions are independent of that driver.")
                 .font(.callout)
                 .foregroundStyle(.secondary)

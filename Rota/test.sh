@@ -39,6 +39,10 @@ done
 xcrun swiftc -j 4 "${common[@]}" Rota/UpdateChecker.swift Rota/Tests/UpdateCheckerTests.swift \
   -framework AppKit -framework Security -o "$test_dir/UpdateCheckerTests"
 "$test_dir/UpdateCheckerTests"
+xcrun swiftc -j 4 "${common[@]}" Rota/UpdateChecker.swift Rota/UIComponents.swift Rota/Uninstaller.swift \
+  Rota/Tests/UninstallerTests.swift -framework AppKit -framework SwiftUI -framework Security -framework ServiceManagement \
+  -o "$test_dir/UninstallerTests"
+"$test_dir/UninstallerTests"
 xcrun swiftc -j 4 "${common[@]}" Rota/HotkeyOrganizer.swift Rota/Tests/HotkeyOrganizerTests.swift -o "$test_dir/HotkeyOrganizerTests"
 "$test_dir/HotkeyOrganizerTests"
 xcrun swiftc -j 4 "${common[@]}" Rota/HotkeyOrganizer.swift Rota/HotKeyManager.swift \

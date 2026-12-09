@@ -1122,6 +1122,8 @@ Design references (no external implementation copied):
 
 ## Local development and uninstalling
 
-The coding checkout is `~/gh/bryanwhiting/rotagivan`. Build artifacts, old app backups, and local preferences are not committed. Quit the app before deleting `/Applications/Rota.app`; deleting the installed app does not delete this source checkout or its saved preferences. Rebuild and copy the app back into Applications to reinstall.
+The coding checkout is `~/gh/bryanwhiting/rotagivan`. Build artifacts, old app backups, and local preferences are not committed.
+
+To uninstall, open Rota › Settings › General › **Uninstall Rota…**. Rota quits, moves itself to the Trash, and removes its login item, privacy permissions (`tccutil reset All local.rota`), cached icons and, unless you choose to keep them, its settings, activity history, preferences and Keychain items (`Rota/Uninstaller.swift`). Settings synced to your account or saved to a `settings.yaml` stay where they are. Development builds (`scripts/dev.sh`) share the installed app's settings, so the button is disabled there. Deleting `/Applications/Rota.app` by hand removes only the app; it leaves settings, permissions and Keychain items behind.
 
 No public redistribution license has been selected. This is a private development project, with AI-generated code and protocol references documented above.

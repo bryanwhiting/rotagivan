@@ -7,6 +7,8 @@ import Layout from "../layouts/Layout.astro";
 <Layout
   title="Changelog — Rota"
   description="Every published build of Rota for Mac, newest first, with its release notes."
+  manifest="/releases.json"
+  lit={3}
 >
   <div class="wrap narrow page">
     <section class="page-head">
@@ -19,6 +21,8 @@ import Layout from "../layouts/Layout.astro";
     </section>
 
     <p class="visually-hidden" role="status" aria-live="polite" data-releases-status>Loading release notes…</p>
+
+    <p class="note" data-releases-slow hidden>Still loading. The notes are taking longer than usual…</p>
 
     <div class="releases" data-releases aria-busy="true">
       {
@@ -65,6 +69,7 @@ import Layout from "../layouts/Layout.astro";
   const status = document.querySelector<HTMLElement>("[data-releases-status]")!;
   const empty = document.querySelector<HTMLElement>("[data-releases-empty]")!;
   const failed = document.querySelector<HTMLElement>("[data-releases-error]")!;
+  const slow = document.querySelector<HTMLElement>("[data-releases-slow]")!;
   const retry = document.querySelector<HTMLButtonElement>("[data-releases-retry]")!;
   const skeleton = list.innerHTML;
 
@@ -110,8 +115,10 @@ import Layout from "../layouts/Layout.astro";
     list.setAttribute("aria-busy", "true");
     empty.hidden = failed.hidden = true;
     status.textContent = "Loading release notes…";
+    const timer = setTimeout(() => (slow.hidden = false), 3000);
     try {
-      const response = await fetch("/releases.json", { cache: "no-cache" });
+      // The default cache mode picks up Layout.astro's preload.
+      const response = await fetch("/releases.json", { signal: AbortSignal.timeout(20000) });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const body = (await response.json()) as { releases?: unknown };
       const releases = (Array.isArray(body.releases) ? body.releases : []).filter(
@@ -131,6 +138,9 @@ import Layout from "../layouts/Layout.astro";
       list.setAttribute("aria-busy", "false");
       failed.hidden = false;
       status.textContent = "Release notes didn’t load.";
+    } finally {
+      clearTimeout(timer);
+      slow.hidden = true;
     }
   }
 

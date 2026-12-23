@@ -1,14 +1,23 @@
 ---
 import "../styles/global.css";
+import stageCSS from "../styles/stage.css?inline";
 import Icon from "../components/Icon.astro";
+import Sky from "../components/Sky.astro";
 interface Props {
   title: string;
   description: string;
   /** The page opens on the wallpaper stage (home), so the menu bar floats on it. */
   stage?: boolean;
+  /** No backdrop: the tour recorder's page. */
+  plain?: boolean;
   noindex?: boolean;
+  /** A manifest the page shows, requested while the HTML is still parsing. */
+  manifest?: "/latest.json" | "/releases.json";
+  /** The lit tile in the backdrop wheel, 0 to 7. */
+  lit?: number;
 }
-const { title, description, stage = false, noindex = false } = Astro.props;
+const { title, description, stage = false, plain = false, noindex = false, lit } = Astro.props;
+const { manifest = stage ? "/latest.json" : undefined } = Astro.props;
 const current = Astro.url.pathname;
 const active = (path: string) => (current === path ? "page" : undefined);
 const nav = [
@@ -16,6 +25,27 @@ const nav = [
   { href: "/pricing/", label: "Pricing" },
   { href: "/changelog/", label: "Changelog" },
 ];
+const url = new URL(current, Astro.site).href;
+const image = new URL("/og.jpg", Astro.site).href;
+// Pointing at a link renders the page behind the scenes, so the click is
+// instant. Home is only fetched: its hero is too much to run unseen.
+const speculation = {
+  prerender: [{ urls: nav.map((item) => item.href), eagerness: "moderate" }],
+  prefetch: [{ urls: ["/"], eagerness: "moderate" }],
+};
+const app = {
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  name: "Rota",
+  description: "A radial HUD for your Mac.",
+  url: new URL("/", Astro.site).href,
+  image,
+  downloadUrl: new URL("/download/", Astro.site).href,
+  operatingSystem: "macOS 13 or later",
+  applicationCategory: "UtilitiesApplication",
+  offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+};
+const [light, dark] = plain ? ["#f2f2f3", "#161618"] : ["#bcd6ea", "#060912"];
 ---
 
 <!doctype html>
@@ -23,20 +53,32 @@ const nav = [
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
     <meta name="description" content={description} />
-    <meta name="theme-color" content={stage ? "#c9dff0" : "#f2f2f3"} media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content={stage ? "#070b14" : "#161618"} media="(prefers-color-scheme: dark)" />
-    {noindex && <meta name="robots" content="noindex" />}
+    {manifest && <link rel="preload" href={manifest} as="fetch" crossorigin="anonymous" />}
+    <meta name="theme-color" content={light} media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content={dark} media="(prefers-color-scheme: dark)" />
+    {noindex ? <meta name="robots" content="noindex" /> : <link rel="canonical" href={url} />}
+    <meta property="og:site_name" content="Rota" />
+    <meta property="og:type" content="website" />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
-    <meta property="og:type" content="website" />
-    {Astro.site && <link rel="canonical" href={new URL(current, Astro.site)} />}
+    {!noindex && <meta property="og:url" content={url} />}
+    <meta property="og:image" content={image} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Rota: a wheel of eight tiles, one lit. Your Mac, one tap away." />
+    <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>{title}</title>
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    {stage && <style is:inline set:html={stageCSS} />}
+    {(stage || current === "/download/") && <script is:inline type="application/ld+json" set:html={JSON.stringify(app)} />}
+    {!plain && <script is:inline type="speculationrules" set:html={JSON.stringify(speculation)} />}
   </head>
   <body>
     <a href="#main" class="skip">Skip to content</a>
-    <header class:list={["menubar", { "on-stage": stage }]}>
+    {!stage && !plain && <Sky lit={lit} />}
+    <header class:list={["menubar", { "on-stage": stage, "on-sky": !stage && !plain }]}>
       <a href="/" class="mb-item mb-brand" aria-label="Rota home">
         <img src="/favicon.svg" width="16" height="16" alt="" />
         <span>Rota</span>
@@ -57,7 +99,7 @@ const nav = [
         <span class="mb-clock" data-clock aria-hidden="true"></span>
       </div>
     </header>
-    <main id="main">
+    <main id="main" tabindex="-1">
       <slot />
     </main>
     <footer class="footer">
@@ -96,6 +138,20 @@ const nav = [
           .querySelectorAll<HTMLElement>("[data-site-version]")
           .forEach((n) => (n.textContent = `Version ${m.version} (${m.build})`));
       });
+
+      // Safari and Firefox have no speculation rules: fetch the page into the
+      // HTTP cache on hover or touch instead (pages are cacheable for a minute).
+      if (!HTMLScriptElement.supports?.("speculationrules")) {
+        const seen = new Set([location.pathname]);
+        const warm = (event: Event) => {
+          const link = (event.target as Element).closest?.<HTMLAnchorElement>("a[href^='/'][href$='/']");
+          if (!link || seen.has(link.pathname)) return;
+          seen.add(link.pathname);
+          fetch(link.href, { priority: "low" }).catch(() => {});
+        };
+        document.addEventListener("pointerover", warm, { passive: true });
+        document.addEventListener("touchstart", warm, { passive: true });
+      }
     </script>
   </body>
 </html>

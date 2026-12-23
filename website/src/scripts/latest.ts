@@ -1,5 +1,7 @@
 // Shared, memoised fetch of /latest.json (served by the Worker from R2).
-// Every script on a page shares one request.
+// Every script on a page shares one request, which Layout.astro's preload link
+// has usually started already. It keeps the default cache mode (the Worker
+// allows 60 seconds) because "no-cache" would not match the preload.
 export type Manifest = {
   version: string;
   build: string;
@@ -21,7 +23,7 @@ export type Manifest = {
 let pending: Promise<Manifest | null> | undefined;
 
 export function getLatest(): Promise<Manifest | null> {
-  pending ??= fetch("/latest.json", { cache: "no-cache" })
+  pending ??= fetch("/latest.json")
     .then((r) => (r.ok ? (r.json() as Promise<Manifest>) : null))
     .catch(() => null);
   return pending;
@@ -41,7 +43,7 @@ export function megabytes(bytes: number): string {
 
 export function architectureLabel(architectures: string[]): string {
   return architectures
-    .map((a) => (a === "arm64" ? "Apple silicon (arm64)" : a === "x86_64" ? "Intel (x86_64)" : a))
+    .map((a) => (a === "arm64" ? "Apple silicon" : a === "x86_64" ? "Intel" : a))
     .join(" + ");
 }
 

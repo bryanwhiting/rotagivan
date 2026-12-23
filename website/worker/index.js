@@ -1,13 +1,15 @@
 // rotagivan-website Worker: static Astro assets plus release downloads and
-// the Voice mode payment/licensing API. Every request reaches this code
-// (wrangler.jsonc `assets.run_worker_first`); anything not handled here is
-// served from the Astro build.
+// the Voice mode payment/licensing API. Pages reach this code so alias hosts
+// can redirect; images skip it (wrangler.jsonc
+// `assets.run_worker_first`). Anything not handled here is served from the
+// Astro build.
 //
 // Hosts: SITE_URL (rotahud.com) is canonical. The hosts in REDIRECT_HOSTS
 // (www, and rota.silvermine.dev which shipped in the app before the domain
 // existed) keep serving the release and API paths that installed apps and
 // Stripe call, and send every page to the canonical host.
 import { HttpError, error } from "./http.js";
+import { serveRange } from "./range.js";
 import { handleLatestDownload, handleLatestJSON, handleReleaseFile, handleReleasesJSON } from "./releases.js";
 import {
   handleCheckout,
@@ -42,6 +44,17 @@ export function hostRedirect(request, env) {
   });
 }
 
+/**
+ * Hashed files never change, so browsers keep them for a year. A miss must not
+ * be kept: during a rollout an edge can be asked for a file it does not have yet.
+ */
+function cacheHashed(asset) {
+  const response = new Response(asset.body, asset);
+  const found = asset.status === 200 || asset.status === 304;
+  response.headers.set("cache-control", found ? "public, max-age=31536000, immutable" : "no-store");
+  return response;
+}
+
 export async function route(request, env) {
   const { pathname } = new URL(request.url);
   const method = request.method;
@@ -65,7 +78,10 @@ export async function route(request, env) {
   if (pathname === "/api/license/public-key" && method === "GET") return handlePublicKey(env);
 
   if (pathname.startsWith("/api/")) return error(404, "not_found", "Unknown API route.");
-  return env.ASSETS ? env.ASSETS.fetch(request) : error(404, "not_found", "Not found.");
+  if (!env.ASSETS) return error(404, "not_found", "Not found.");
+  const asset = await env.ASSETS.fetch(request);
+  if (pathname.startsWith("/_astro/")) return cacheHashed(asset);
+  return pathname.endsWith(".mp4") && read ? serveRange(request, asset) : asset;
 }
 
 export default {

@@ -50,9 +50,9 @@ const {
         label.dataset.versioned = "";
       }
     });
-    const parts = [`Version ${m.version} (build ${m.build})`];
+    const parts = [`Version ${m.version} (${m.build})`];
     if (m.size) parts.push(megabytes(m.size));
-    if (m.minimumOS) parts.push(`macOS ${m.minimumOS} or later`);
+    if (m.minimumOS) parts.push(`macOS ${m.minimumOS.replace(/\.0$/, "")} or later`);
     if (m.architectures?.length) parts.push(architectureLabel(m.architectures));
     document
       .querySelectorAll<HTMLElement>("[data-download-meta]")

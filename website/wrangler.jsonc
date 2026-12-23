@@ -16,8 +16,16 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "404-page",
-    // Every request runs the Worker (host redirects); unhandled paths fall through to the static build.
-    "run_worker_first": true,
+    // Pages run the Worker (host redirects); unhandled paths fall through to the static build.
+    // Assets that are the same on every host go straight to the asset cache. The Worker
+    // stays in front of /_astro/ (cache lifetime) and the tour video (Range requests).
+    "run_worker_first": [
+      "/*",
+      "!/favicon.svg",
+      "!/apple-touch-icon.png",
+      "!/og.jpg",
+      "!/rota-tour-poster.jpg",
+    ],
   },
   // Private bucket: files are served only through the Worker routes above.
   "r2_buckets": [{ "binding": "RELEASES", "bucket_name": "rotagivan-releases" }],

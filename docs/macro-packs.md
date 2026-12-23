@@ -12,34 +12,48 @@ that starts the `claude` and `codex` CLIs in iTerm. See
 
 ## File format
 
+The smallest pack is a name and a list of macros:
+
+```yaml
+name: My browser
+app: com.google.Chrome              # OR  website: https://mail.google.com  (one, or neither = any app)
+macros:
+  New tab: cmd+t                    # one chord
+  Go to Inbox: [g, i]               # several steps
+  Ask Claude:                       # steps with a custom pause
+    steps: [cmd+n, {type: "claude"}, return]
+    delay: 600                      # ms between steps, optional (default 35)
+```
+
+`macros` can also be a list, which is what export writes. Both forms mean the
+same thing:
+
 ```yaml
 format: rota-macro-pack/1
 name: Slack
-app: com.tinyspeck.slackmacgap      # OR  website: https://mail.google.com  (one, or neither = global)
+app: com.tinyspeck.slackmacgap
 appName: Slack                      # optional display name, only with app
 notes: Shortcuts follow Slack's macOS defaults.   # optional, shown after import
 macros:
   - name: Jump to a conversation
     keys: cmd+k
-  - name: Mark all as read
-    keys: shift+esc
   - name: Reply in thread, then jump back
     steps: [cmd+shift+t, esc]
-    delay: 120            # ms between steps, optional (default 100)
-  - name: Start Claude Code in a new window   # a typed-text step
-    steps: [cmd+n, {type: "claude"}, return]
-    delay: 600
+    delay: 120
 ```
+
+Rota 1.1.255 and earlier need the `format` line and the list form. To share
+with someone on an older version, import the pack and export it again.
 
 | Key | Required | Meaning |
 | --- | --- | --- |
-| `format` | yes | Exactly `rota-macro-pack/1`. |
+| `format` | no | `rota-macro-pack/1` when present. |
 | `name` | yes | Pack name, up to 120 characters. Shown as the subgroup under Macros and in the picker. |
 | `app` | no | Bundle identifier of the app that receives the keystrokes (contains a dot, at most 255 characters). |
 | `appName` | no | Display name for the app. Only valid with `app`. Defaults to the pack name. |
 | `website` | no | An `http(s)` URL with a host, at most 512 characters. A pack has `app` or `website`, never both. |
 | `notes` | no | Up to 2000 characters, shown in the confirmation after import. |
-| `macros` | yes | 1–500 entries. Each has `name` (unique within the pack) and either `keys` (one chord) or `steps` (1–32 steps, each a chord or a typed-text mapping), plus optional `delay` (0–2000 ms). |
+| `macros` | yes | 1–500 macros. In the short form each is `name: chord`, `name: [steps]` or `name: {steps, delay}`. In the list form each has `name` (unique within the pack) and either `keys` (one chord) or `steps` (1–32 steps, each a chord or a typed-text mapping), plus optional `delay` (0–2000 ms). |
 
 ## Typed-text steps
 
@@ -56,9 +70,20 @@ Typed text is also available in the saved-action editor (**Add typed text**)
 and round-trips through export. Saved configurations store it as a
 `sequence` step with `kind: text` and `text`.
 
-Unknown keys anywhere in the file are rejected, as are YAML anchors and
-aliases. Parse errors name the macro and the chord that failed, for
-example `Macro 2 “Reply” step 2: unknown key “bogus” in “shift+bogus”`.
+Text is typed exactly as written, so `{type: 007}` types `007`.
+
+## Errors
+
+Import checks the whole file and shows up to six problems at once, each with
+its line. Nothing is imported until the file is clean:
+
+```text
+Line 5: Macro 2 “Reply”: unknown key “foo” in “cmd+foo”
+Line 9: Unknown key “key” in Macro 3 “Send”. Did you mean “keys”?
+```
+
+Unknown keys, repeated names, and YAML anchors and aliases are rejected. YAML
+syntax errors are reported first, on their own.
 
 ## Chord names
 
@@ -86,10 +111,10 @@ A chord is zero or more modifiers followed by one key, joined with `+`
 
 Key codes are the US keyboard layout's virtual key codes, the same ones the
 shortcut recorder captures. Shifted punctuation is written with `shift`:
-Gmail's `#` is `shift+3`, and `+` is `shift+=`.
+Gmail's `#` is `shift+3`, `?` is `shift+/`, and `+` is `shift+=`.
 
-Quote chords that YAML would otherwise misread, such as `"cmd+["`,
-`"cmd+]"` and `"cmd+,"`.
+Chords such as `cmd+[` and `cmd+,` need quotes only inside a `[…]` list. A
+key that is a symbol by itself, such as `"["`, `"'"` or `` "`" ``, always does.
 
 ## Scope: app or website
 
@@ -109,8 +134,18 @@ prefix step in the same serial keyboard lane, then plays the keystrokes:
   as HUD website bookmarks do.
 
 If focus moves to an unrelated app while waiting, or the scope never comes
-to the front, nothing is typed. The usual inter-step delay applies between
-the scope step and the first keystroke.
+to the front, nothing is typed. The usual inter-step delay follows a switch
+or a website; it is skipped when the app is already in front.
+
+## Playback
+
+Macros run one at a time, in the order they were started. Before every step
+and every typed character Rota checks that the target app is still in front,
+and stops the macro if it is not. A key or modifier that Rota has pressed is
+always released, even when the macro stops halfway.
+
+A macro sends exactly the modifiers in its chords. Keys still held from the
+hotkey that started it are ignored.
 
 Gmail's single-key shortcuts (`c`, `e`, `/`, `j`, `k`, `g` then `i`…) only
 work when keyboard shortcuts are turned on in Gmail's settings. The bundled
@@ -129,14 +164,21 @@ There is one import path, offered in two places:
   the picked action) and **Import macro pack…** (the same import; the
   imported macros appear in the list and the first is selected).
 
-After an import an alert reads `Imported N macros from <pack> (M updated)`,
-followed by the scope and the pack's notes.
+After an import an alert reads, for example, `Imported Slack: 2 new, 1
+updated`, followed by the scope and the pack's notes. Importing the same file
+again reports that it is already up to date.
 
 Imported macros get deterministic ids,
 `pack:<pack-name-slug>:<macro-name-slug>`, so importing the same pack again
 updates its macros in place rather than duplicating them. A re-import keeps
 any global hotkey you assigned to a macro and replaces its keystrokes, delay
-and scope. Macros you created by hand are never touched.
+and scope. Macros you created by hand are never touched. A name that would
+lose letters in the slug (such as a Chinese name) or be cut short gets a short
+hash, so two names never collide; macros imported before that rule keep their
+old id and are matched by pack and macro name.
+
+A macro that a newer version of the pack no longer lists is kept, because a
+hotkey or tile may still use it. The alert names it so you can delete it.
 
 Imported macros appear in the actions table under **Macros** with the pack
 name as subgroup, and in the picker's Macros tab with the pack name and
@@ -148,7 +190,7 @@ In the actions table, open a pack macro's **⋯** menu and choose
 **Export <pack> pack…**. Every macro sharing that pack name is written to one
 pack file through a save panel. Packs hold keystroke and typed-text macros; a
 macro with an open-app step cannot be exported, and neither can a key outside
-the chord vocabulary above.
+the chord vocabulary above, or macros edited to belong to different apps.
 
 ## AI session packs
 

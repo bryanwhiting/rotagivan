@@ -81,7 +81,11 @@ final class EventPoster: GestureEventPosting {
             keyLabel: action.title))
     }
 
-    static func shortcutEvents(_ shortcut: RecordedShortcut, heldFlags: CGEventFlags = []) -> [CGEvent] {
+    /// `heldFlags` are modifiers already down on the keyboard; they are never
+    /// pressed or released here. With `exact`, the key itself carries only the
+    /// shortcut's own modifiers, so a macro started by Ctrl+Opt+1 still sends
+    /// Cmd+K rather than Ctrl+Opt+Cmd+K while those keys are down.
+    static func shortcutEvents(_ shortcut: RecordedShortcut, heldFlags: CGEventFlags = [], exact: Bool = false) -> [CGEvent] {
         guard shortcut.isPhysicalShortcut else { return [] }
         let allowed: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
         let requested = CGEventFlags(rawValue: shortcut.modifiers).intersection(allowed)
@@ -93,7 +97,7 @@ final class EventPoster: GestureEventPosting {
         func append(_ key: CGKeyCode, down: Bool, modifier: Bool = false) -> Bool {
             guard let event = CGEvent(keyboardEventSource: eventSource, virtualKey: key, keyDown: down) else { return false }
             if modifier { event.type = .flagsChanged }
-            event.flags = flags
+            event.flags = exact && !modifier ? requested : flags
             events.append(event)
             return true
         }
@@ -137,7 +141,7 @@ final class EventPoster: GestureEventPosting {
 
     private func postShortcut(_ shortcut: RecordedShortcut) {
         guard shortcut.isPhysicalShortcut else { return }
-        postSequence([.key(shortcut)], delay: 0)
+        postSequence([.key(shortcut)], delay: 0, exactModifiers: false)
     }
 
     func performMacro(_ macro: NamedHotkey) {
@@ -147,15 +151,15 @@ final class EventPoster: GestureEventPosting {
         postSequence(macro.resolvedSequence, delay: Double(macro.resolvedDelay) / 1000, scope: macro.scope)
     }
 
-    private func postSequence(_ steps: [MacroStep], delay: TimeInterval, scope: MacroScope? = nil) {
+    private func postSequence(_ steps: [MacroStep], delay: TimeInterval, scope: MacroScope? = nil, exactModifiers: Bool = true) {
         let targetPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         // HUD tiles and hotkeys already run on the main thread: start playback
         // now rather than one run-loop turn later. Gesture threads hop over.
         if Thread.isMainThread {
-            MainActor.assumeIsolated { MacroPlayback.shared.enqueue(steps, delay: delay, target: targetPID, scope: scope) }
+            MainActor.assumeIsolated { MacroPlayback.shared.enqueue(steps, delay: delay, target: targetPID, scope: scope, exactModifiers: exactModifiers) }
         } else {
             DispatchQueue.main.async {
-                MacroPlayback.shared.enqueue(steps, delay: delay, target: targetPID, scope: scope)
+                MacroPlayback.shared.enqueue(steps, delay: delay, target: targetPID, scope: scope, exactModifiers: exactModifiers)
             }
         }
     }

@@ -1,5 +1,6 @@
 import Foundation
 import ConfigurationYAML
+import Yams
 
 /// Human-writable keyboard chords for macro packs: modifiers joined with "+"
 /// to one key name, for example "cmd+shift+k" or "⌘⇧K". Key codes are the US
@@ -63,6 +64,12 @@ enum KeyChord {
         return table
     }()
 
+    /// Symbols that need Shift on the US layout, for a useful error.
+    private static let shiftedSymbols: [String: String] = [
+        "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0", "_": "-",
+        "{": "[", "}": "]", "|": "\\", ":": ";", "\"": "'", "<": ",", ">": ".", "?": "/", "~": "`"
+    ]
+
     static func parse(_ text: String) -> RecordedShortcut? { try? parseStrictly(text) }
 
     /// A chord with a specific reason when it is malformed.
@@ -72,7 +79,7 @@ enum KeyChord {
         var tokens = trimmed.split(separator: "+", omittingEmptySubsequences: false).map {
             $0.trimmingCharacters(in: .whitespaces).lowercased()
         }
-        // "cmd++" spells the + key ambiguously; packs write it as "shift+=".
+        if trimmed.hasSuffix("++") { throw MacroPackError("“\(trimmed)” is ambiguous; write the + key as shift+=") }
         if tokens.contains("") { throw MacroPackError("“\(trimmed)” has an empty part; join modifiers and one key with “+”, such as cmd+shift+k") }
         // Glued symbol modifiers ("⌘⇧K") count as separate parts.
         if tokens.count == 1 {
@@ -95,7 +102,12 @@ enum KeyChord {
         }
         let last = tokens[tokens.count - 1]
         guard modifierAliases[last] == nil else { throw MacroPackError("“\(trimmed)” has no key after its modifiers") }
-        guard let key = keyAliases[last] else { throw MacroPackError("unknown key “\(last)” in “\(trimmed)”") }
+        guard let key = keyAliases[last] else {
+            var message = "unknown key “\(last)” in “\(trimmed)”"
+            if let base = shiftedSymbols[last] { message += "; write it as shift+\(base)" }
+            else if last.contains(where: { $0 == " " || $0 == "," }) { message += "; press several keys with a list, such as steps: [g, i]" }
+            throw MacroPackError(message)
+        }
         return RecordedShortcut(keyCode: key.code, modifiers: modifiers, keyLabel: key.label)
     }
 
@@ -152,118 +164,152 @@ struct MacroPack: Equatable {
         return try parse(text)
     }
 
+    /// Checks the whole file and reports every problem (up to `PackProblem.maximumShown`)
+    /// with its line, so a hand-written pack can be fixed in one pass.
     static func parse(_ yaml: String) throws -> MacroPack {
-        let root: PackValue
-        do { root = try ConfigurationYAML.decode(PackValue.self, from: yaml) }
-        catch { throw MacroPackError("This isn’t valid YAML: \(error.localizedDescription)") }
-        guard case .object(let fields) = root else { throw MacroPackError("A macro pack is a YAML mapping with format, name and macros.") }
-        try expect(fields, allowed: ["format", "name", "app", "appName", "website", "notes", "macros"], at: "the pack")
-        guard fields["format"]?.string == format else {
-            throw MacroPackError("Missing or unsupported format. The first line should be: format: \(format)")
+        let root = try PackNode.document(yaml)
+        guard case .mapping(let pairs) = root.content else { throw MacroPackError("A macro pack is a YAML mapping with a name and macros.") }
+        if let declared = root["format"], declared.text != format {
+            throw PackProblem(declared.line, "Unsupported format. This version of Rota reads format: \(format)").error
         }
-        guard let name = fields["name"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
-            throw MacroPackError("The pack needs a name.")
+        var problems: [PackProblem] = []
+        func check(_ work: () throws -> Void) rethrows {
+            do { try work() } catch let problem as PackProblem { problems.append(problem) }
         }
-        guard name.count <= 120, !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
-            throw MacroPackError("The pack name must be at most 120 characters.")
+        problems += unknownKeys(pairs, allowed: ["format", "name", "app", "appName", "website", "notes", "macros"], at: "the pack")
+        var pack = MacroPack(name: "", macros: [])
+        try check {
+            guard let node = root["name"] else { throw PackProblem(nil, "The pack needs a name.") }
+            guard let name = node.trimmed, isLabel(name, maximum: 120) else { throw PackProblem(node.line, "The pack name must be 1–120 characters.") }
+            pack.name = name
         }
-        var pack = MacroPack(name: name, macros: [])
-        if let app = fields["app"] {
-            guard let bundleID = app.string?.trimmingCharacters(in: .whitespacesAndNewlines), MacroStep.app(bundleID: bundleID, name: "App").isValid else {
-                throw MacroPackError("app must be an application bundle ID such as com.tinyspeck.slackmacgap.")
+        try check {
+            guard let node = root["app"] else { return }
+            guard let bundleID = node.trimmed, MacroStep.app(bundleID: bundleID, name: "App").isValid else {
+                throw PackProblem(node.line, "app must be an application bundle ID such as com.tinyspeck.slackmacgap.")
             }
             pack.appBundleID = bundleID
         }
-        if let website = fields["website"] {
-            guard pack.appBundleID == nil else { throw MacroPackError("A pack is scoped to an app or a website, not both.") }
-            guard let text = website.string?.trimmingCharacters(in: .whitespacesAndNewlines), text.count <= 512,
-                  NamedHotkey.websiteURL(text) != nil else {
-                throw MacroPackError("website must be an http(s) URL with a host, such as https://mail.google.com.")
+        try check {
+            guard let node = root["website"] else { return }
+            guard root["app"] == nil else { throw PackProblem(node.line, "A pack is scoped to an app or a website, not both.") }
+            guard let text = node.trimmed, text.count <= 512, NamedHotkey.websiteURL(text) != nil else {
+                throw PackProblem(node.line, "website must be an http(s) URL with a host, such as https://mail.google.com.")
             }
             pack.website = text
         }
-        if let appName = fields["appName"] {
-            guard pack.appBundleID != nil else { throw MacroPackError("appName only applies with app.") }
-            guard let text = appName.string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, text.count <= 128,
-                  !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
-                throw MacroPackError("appName must be 1–128 characters.")
-            }
+        try check {
+            guard let node = root["appName"] else { return }
+            guard root["app"] != nil else { throw PackProblem(node.line, "appName only applies with app.") }
+            guard let text = node.trimmed, isLabel(text, maximum: 128) else { throw PackProblem(node.line, "appName must be 1–128 characters.") }
             pack.appName = text
         }
-        if let notes = fields["notes"] {
-            guard let text = notes.string?.trimmingCharacters(in: .whitespacesAndNewlines), text.count <= 2000 else {
-                throw MacroPackError("notes must be text of at most 2000 characters.")
-            }
+        try check {
+            guard let node = root["notes"] else { return }
+            guard let text = node.trimmed, text.count <= 2000 else { throw PackProblem(node.line, "notes must be text of at most 2000 characters.") }
             pack.notes = text.isEmpty ? nil : text
         }
-        guard case .array(let entries)? = fields["macros"], !entries.isEmpty else {
-            throw MacroPackError("macros must be a list with at least one macro.")
-        }
-        guard entries.count <= maximumMacros else { throw MacroPackError("A pack holds at most \(maximumMacros) macros.") }
-        var seen = Set<String>()
-        for (index, entry) in entries.enumerated() {
-            let macro = try parseMacro(entry, index: index)
-            guard seen.insert(macroID(pack: name, macro: macro.name)).inserted else {
-                throw MacroPackError("Macro \(index + 1) “\(macro.name)” repeats another macro's name; names must be unique within a pack.")
+        try check {
+            let entries = try macroEntries(root["macros"])
+            guard entries.count <= maximumMacros else { throw PackProblem(root["macros"]?.line, "A pack holds at most \(maximumMacros) macros.") }
+            var lines: [String: Int] = [:]
+            for (index, entry) in entries.enumerated() {
+                try check {
+                    let macro = try parseMacro(entry, index: index)
+                    let id = macroID(pack: pack.name, macro: macro.name)
+                    if let line = lines[id] {
+                        throw PackProblem(entry.line, "Macro \(index + 1) “\(macro.name)” repeats another macro's name (line \(line)); names must be unique within a pack.")
+                    }
+                    lines[id] = entry.line
+                    pack.macros.append(macro)
+                }
             }
-            pack.macros.append(macro)
         }
+        guard problems.isEmpty else { throw MacroPackError(PackProblem.summary(problems)) }
         return pack
     }
 
-    private static func parseMacro(_ value: PackValue, index: Int) throws -> Macro {
+    /// One macro before validation, from either spelling of `macros`.
+    private struct Entry { let line: Int; let name: PackNode?; let body: PackNode; let named: Bool }
+
+    /// `macros` is a list of `{name, keys | steps, delay}`, or the short form:
+    /// a mapping of each macro's name to its chord, steps or `{steps, delay}`.
+    private static func macroEntries(_ node: PackNode?) throws -> [Entry] {
+        switch node?.content {
+        case .list(let items)? where !items.isEmpty:
+            return items.map { Entry(line: $0.line, name: $0["name"], body: $0, named: false) }
+        case .mapping(let pairs)? where !pairs.isEmpty:
+            return pairs.map { Entry(line: $0.key.line, name: $0.key, body: $0.value, named: true) }
+        default: throw PackProblem(node?.line, "macros must list at least one macro, such as “New tab: cmd+t”.")
+        }
+    }
+
+    private static func parseMacro(_ entry: Entry, index: Int) throws -> Macro {
         let position = "Macro \(index + 1)"
-        guard case .object(let fields) = value else { throw MacroPackError("\(position) must be a mapping with name and keys or steps.") }
-        try expect(fields, allowed: ["name", "keys", "steps", "delay"], at: position)
-        guard let name = fields["name"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
-            throw MacroPackError("\(position) needs a name.")
+        if !entry.named, case .mapping = entry.body.content {} else if !entry.named {
+            throw PackProblem(entry.line, "\(position) must be a mapping with name and keys or steps.")
         }
-        guard name.count <= 120, !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
-            throw MacroPackError("\(position) “\(name)”: the name must be at most 120 characters.")
-        }
+        guard let name = entry.name?.trimmed, !name.isEmpty else { throw PackProblem(entry.line, "\(position) needs a name.") }
         let label = "\(position) “\(name)”"
-        var shortcuts: [MacroStep] = []
-        func chord(_ text: String, step stepIndex: Int?) throws -> MacroStep {
-            do { return .key(try KeyChord.parseStrictly(text)) }
-            catch let error as MacroPackError {
-                let step = stepIndex.map { " step \($0 + 1)" } ?? ""
-                throw MacroPackError("\(label)\(step): \(error.errorDescription ?? "invalid chord")")
-            }
+        guard isLabel(name, maximum: 120) else { throw PackProblem(entry.name?.line, "\(label): the name must be at most 120 characters.") }
+        let keys: PackNode?, steps: PackNode?
+        switch entry.body.content {
+        case .mapping(let pairs):
+            if let unknown = unknownKeys(pairs, allowed: entry.named ? ["keys", "steps", "delay"] : ["name", "keys", "steps", "delay"], at: label).first { throw unknown }
+            (keys, steps) = (entry.body["keys"], entry.body["steps"])
+        case .list: (keys, steps) = (nil, entry.body)
+        case .scalar: (keys, steps) = (entry.body, nil)
+        case .blank: (keys, steps) = (nil, nil)
         }
-        switch (fields["keys"], fields["steps"]) {
-        case (nil, nil): throw MacroPackError("\(label) needs keys (one chord) or steps (a list of chords and typed text).")
-        case (.some, .some): throw MacroPackError("\(label) has both keys and steps; use one.")
+        func chord(_ text: String, line: Int, step: Int? = nil) throws -> MacroStep {
+            do { return .key(try KeyChord.parseStrictly(text)) }
+            catch { throw PackProblem(line, "\(label)\(step.map { " step \($0)" } ?? ""): \(error.localizedDescription)") }
+        }
+        var parsed: [MacroStep] = []
+        switch (keys, steps) {
+        case (nil, nil): throw PackProblem(entry.line, "\(label) needs keys (one chord) or steps (a list of chords and typed text).")
+        case (.some(let keys), .some): throw PackProblem(keys.line, "\(label) has both keys and steps; use one.")
         case (.some(let keys), nil):
-            guard let text = keys.string else { throw MacroPackError("\(label): keys must be one chord such as cmd+k.") }
-            shortcuts = [try chord(text, step: nil)]
+            guard let text = keys.text else { throw PackProblem(keys.line, "\(label): keys must be one chord such as cmd+k; use steps for a list.") }
+            parsed = [try chord(text, line: keys.line)]
         case (nil, .some(let steps)):
-            guard case .array(let list) = steps, !list.isEmpty else { throw MacroPackError("\(label): steps must be a list of chords and typed text.") }
-            guard list.count <= 32 else { throw MacroPackError("\(label) has \(list.count) steps; the limit is 32.") }
-            for (stepIndex, step) in list.enumerated() {
-                if let text = step.string { shortcuts.append(try chord(text, step: stepIndex)); continue }
-                guard case .object(let stepFields) = step else {
-                    throw MacroPackError("\(label) step \(stepIndex + 1) must be a chord such as cmd+k or typed text such as {type: claude}.")
+            guard case .list(let list) = steps.content, !list.isEmpty else { throw PackProblem(steps.line, "\(label): steps must be a list of chords and typed text, such as [cmd+n, {type: hello}].") }
+            guard list.count <= 32 else { throw PackProblem(steps.line, "\(label) has \(list.count) steps; the limit is 32.") }
+            for (offset, step) in list.enumerated() {
+                if let text = step.text { parsed.append(try chord(text, line: step.line, step: offset + 1)); continue }
+                guard case .mapping(let pairs) = step.content else {
+                    throw PackProblem(step.line, "\(label) step \(offset + 1) must be a chord such as cmd+k or typed text such as {type: claude}.")
                 }
-                try expect(stepFields, allowed: ["type"], at: "\(label) step \(stepIndex + 1)")
-                guard let typed = stepFields["type"]?.string, MacroStep.isValidText(typed) else {
-                    throw MacroPackError("\(label) step \(stepIndex + 1): type must be 1–\(MacroStep.maximumTextLength) characters of text to type, with no control characters other than newlines (sent as Return).")
+                if let unknown = unknownKeys(pairs, allowed: ["type"], at: "\(label) step \(offset + 1)").first { throw unknown }
+                guard let typed = step["type"]?.text, MacroStep.isValidText(typed) else {
+                    throw PackProblem(step.line, "\(label) step \(offset + 1): type must be 1–\(MacroStep.maximumTextLength) characters of text to type, with no control characters other than newlines (sent as Return).")
                 }
-                shortcuts.append(.text(typed))
+                parsed.append(.text(typed))
             }
         }
         var delay: Int?
-        if let value = fields["delay"] {
-            guard let number = value.number, number.rounded() == number, (0...2000).contains(number) else {
-                throw MacroPackError("\(label): delay must be a whole number of milliseconds from 0 to 2000.")
+        if let node = entry.body["delay"] {
+            guard let number = node.text.flatMap(Double.init), number.rounded() == number, (0...2000).contains(number) else {
+                throw PackProblem(node.line, "\(label): delay must be a whole number of milliseconds from 0 to 2000.")
             }
             delay = Int(number)
         }
-        return Macro(name: name, steps: shortcuts, delay: delay)
+        return Macro(name: name, steps: parsed, delay: delay)
     }
 
-    private static func expect(_ fields: [String: PackValue], allowed: Set<String>, at position: String) throws {
-        if let unknown = fields.keys.sorted().first(where: { !allowed.contains($0) }) {
-            throw MacroPackError("Unknown key “\(unknown)” in \(position). Allowed: \(allowed.sorted().joined(separator: ", ")).")
+    private static func isLabel(_ text: String, maximum: Int) -> Bool {
+        !text.isEmpty && text.count <= maximum && !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+    }
+
+    private static func unknownKeys(_ pairs: [PackNode.Pair], allowed: [String], at position: String) -> [PackProblem] {
+        pairs.compactMap { pair in
+            let key = pair.key.text ?? ""
+            guard !allowed.contains(key) else { return nil }
+            let lowered = key.lowercased()
+            let close = lowered.isEmpty ? nil : allowed.first { $0.lowercased() == lowered }
+                ?? allowed.first { $0.lowercased().hasPrefix(lowered) || lowered.hasPrefix($0.lowercased()) }
+            let hint = close.map { "Did you mean “\($0)”?" } ?? "Allowed: \(allowed.joined(separator: ", "))."
+            return PackProblem(pair.key.line, "Unknown key “\(key)” in \(position). \(hint)")
         }
     }
 
@@ -286,7 +332,19 @@ struct MacroPack: Equatable {
 
     /// Deterministic, so re-importing a pack updates its macros in place.
     static func macroID(pack: String, macro: String) -> String {
-        "pack:" + slug(pack).prefix(40) + ":" + slug(macro).prefix(80)
+        "pack:" + identifier(pack, maximum: 40) + ":" + identifier(macro, maximum: 80)
+    }
+
+    /// The slug, plus a stable hash when the slug alone would lose letters
+    /// (non-Latin names) or be cut short, so different names stay different.
+    private static func identifier(_ text: String, maximum: Int) -> String {
+        let base = slug(text)
+        let folded = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+        let losesLetters = folded.unicodeScalars.contains { !$0.isASCII && CharacterSet.alphanumerics.contains($0) }
+        guard losesLetters || base.count > maximum else { return base }
+        let hash = text.lowercased().precomposedStringWithCanonicalMapping.utf8
+            .reduce(UInt32(2_166_136_261)) { ($0 ^ UInt32($1)) &* 16_777_619 } // FNV-1a
+        return base.prefix(maximum - 9) + "-" + String(format: "%08x", hash)
     }
 
     func namedHotkeys() -> [NamedHotkey] {
@@ -333,6 +391,9 @@ struct MacroPack: Equatable {
                 }
             }
             macros.append(Macro(name: entry.name, steps: steps, delay: entry.stepDelayMilliseconds))
+        }
+        if let first = entries.first, let other = entries.first(where: { $0.appBundleID != first.appBundleID || $0.website != first.website }) {
+            throw MacroPackError("“\(first.name)” and “\(other.name)” belong to different apps or websites; a pack holds one.")
         }
         guard Set(macros.map { Self.macroID(pack: trimmed, macro: $0.name) }).count == macros.count else {
             throw MacroPackError("Two macros would share a name in the pack; rename one first.")
@@ -410,70 +471,136 @@ struct MacroPack: Equatable {
 
 struct MacroPackImportResult: Equatable {
     let pack: MacroPack
-    let added: Int
-    let updated: Int
+    /// Library ids of the pack's macros, in pack order.
+    var macroIDs: [String] = []
+    var added = 0
+    var updated = 0
+    var unchanged = 0
+    /// Macros from an earlier version of the pack that this one no longer
+    /// lists. They stay, because a hotkey or tile may still use them.
+    var kept: [String] = []
+
     var message: String {
-        let total = added + updated
-        return "Imported \(total) macro\(total == 1 ? "" : "s") from \(pack.name) (\(updated) updated)"
+        guard added + updated > 0 else { return "\(pack.name) is already up to date" }
+        let counts = [(added, "new"), (updated, "updated"), (unchanged, "unchanged")].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+        return "Imported \(pack.name): " + counts.joined(separator: ", ")
     }
 }
 
 extension Array where Element == NamedHotkey {
-    /// Merge a pack into the macro library. Macros with the same deterministic
-    /// id are replaced in place and keep their assigned global hotkey; new
-    /// macros are appended.
+    /// Merge a pack into the macro library. A macro already imported from the
+    /// pack is replaced in place, keeping its id and assigned global hotkey;
+    /// new macros are appended.
     func importing(_ pack: MacroPack) throws -> (macros: [NamedHotkey], result: MacroPackImportResult) {
         var library = self
-        var added = 0, updated = 0
-        for var macro in pack.namedHotkeys() {
-            if let index = library.firstIndex(where: { $0.id == macro.id }) {
+        var result = MacroPackImportResult(pack: pack)
+        let incoming = pack.namedHotkeys()
+        let packIDs = Set(incoming.map(\.id))
+        for var macro in incoming {
+            // Ids for some names changed, so fall back to pack and macro name.
+            if let index = library.firstIndex(where: { $0.id == macro.id }) ?? library.firstIndex(where: {
+                $0.id.hasPrefix("pack:") && !packIDs.contains($0.id) && $0.packName == pack.name && $0.name == macro.name
+            }) {
+                macro.id = library[index].id
                 macro.activationShortcut = library[index].activationShortcut
+                if library[index] == macro { result.unchanged += 1 } else { result.updated += 1 }
                 library[index] = macro
-                updated += 1
             } else {
                 library.append(macro)
-                added += 1
+                result.added += 1
             }
+            result.macroIDs.append(macro.id)
         }
+        result.kept = library.filter { $0.packName == pack.name && !result.macroIDs.contains($0.id) }.map(\.name)
         guard library.count <= 500 else {
             throw MacroPackError("Importing \(pack.name) would exceed the limit of 500 macros. Remove some macros first.")
         }
         guard library.isValidDictionary else {
-            throw MacroPackError("Importing \(pack.name) would leave the macro library invalid.")
+            throw MacroPackError(isValidDictionary ? "Importing \(pack.name) would leave the macro library invalid."
+                : "Your saved macros contain an invalid or repeated entry. Fix it in Actions, then import \(pack.name) again.")
         }
-        return (library, MacroPackImportResult(pack: pack, added: added, updated: updated))
+        return (library, result)
     }
 }
 
-/// Data-only view of the YAML document, so errors can name the macro and chord.
-private indirect enum PackValue: Decodable {
-    case object([String: Self]), array([Self]), number(Double), string(String), bool(Bool), null
+/// A mistake in a pack file and the line it is on, when it has one.
+private struct PackProblem: Error {
+    static let maximumShown = 6
+    let line: Int?
+    let message: String
+    init(_ line: Int?, _ message: String) { self.line = line; self.message = message }
 
-    init(from decoder: Decoder) throws {
-        let box = try decoder.singleValueContainer()
-        if box.decodeNil() { self = .null }
-        else if let object = try? box.decode([String: Self].self) { self = .object(object) }
-        else if let array = try? box.decode([Self].self) { self = .array(array) }
-        else if let bool = try? box.decode(Bool.self) { self = .bool(bool) }
-        else if let number = try? box.decode(Double.self) { self = .number(number) }
-        else { self = .string(try box.decode(String.self)) }
+    var text: String { line.map { "Line \($0): \(message)" } ?? message }
+    var error: MacroPackError { MacroPackError(text) }
+
+    static func summary(_ problems: [PackProblem]) -> String {
+        let sorted = problems.enumerated().sorted { ($0.element.line ?? 0, $0.offset) < ($1.element.line ?? 0, $1.offset) }.map(\.element.text)
+        let hidden = sorted.count - maximumShown
+        return (sorted.prefix(maximumShown) + (hidden > 0 ? ["…and \(hidden) more."] : [])).joined(separator: "\n")
+    }
+}
+
+/// Data-only view of the YAML document that remembers line numbers. Scalars
+/// keep the text as written, so `type: 007` types 007 and a macro can be named 1.
+private struct PackNode {
+    typealias Pair = (key: PackNode, value: PackNode)
+    indirect enum Content { case mapping([Pair]), list([PackNode]), scalar(String), blank }
+    let line: Int
+    let content: Content
+
+    /// The value for a key; a key left blank counts as missing.
+    subscript(key: String) -> PackNode? {
+        guard case .mapping(let pairs) = content, let node = pairs.first(where: { $0.key.text == key })?.value else { return nil }
+        if case .blank = node.content { return nil }
+        return node
+    }
+    var text: String? {
+        if case .scalar(let text) = content { return text }
+        return nil
+    }
+    var trimmed: String? { text?.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    static func document(_ yaml: String) throws -> PackNode {
+        guard yaml.utf8.count <= 1_048_576 else { throw MacroPackError("The pack is larger than 1 MB.") }
+        do {
+            // Nodes hold their anchors weakly, so the parser must outlive the walk
+            // for anchors (and the aliases that expand them) to be refused.
+            let parser = try Parser(yaml: yaml)
+            return try withExtendedLifetime(parser) {
+                guard let root = try parser.singleRoot() else { throw MacroPackError("The file is empty.") }
+                return try PackNode(root, line: 1)
+            }
+        }
+        catch let error as YamlError { throw syntaxProblem(error).error }
+        catch let problem as PackProblem { throw problem.error }
     }
 
-    /// Scalars that YAML typed as numbers or booleans still read as their text,
-    /// so a macro can be named "1" or a key spelled "0".
-    var string: String? {
-        switch self {
-        case .string(let text): return text
-        case .number(let number): return number.rounded() == number ? String(Int(number)) : String(number)
-        case .bool(let flag): return flag ? "true" : "false"
-        default: return nil
+    private init(_ node: Node, line fallback: Int) throws {
+        line = node.mark?.line ?? fallback
+        guard node.anchor == nil else { throw PackProblem(line, "YAML anchors and aliases are not supported.") }
+        switch node {
+        case .mapping(let mapping):
+            var pairs: [Pair] = []
+            for (key, value) in mapping { pairs.append((try PackNode(key, line: line), try PackNode(value, line: line))) }
+            content = .mapping(pairs)
+        case .sequence(let sequence): content = .list(try sequence.map { [line] in try PackNode($0, line: line) })
+        case .scalar(let scalar): content = scalar.string.isEmpty && scalar.style == .plain ? .blank : .scalar(scalar.string)
+        case .alias: throw PackProblem(line, "YAML anchors and aliases are not supported.")
         }
     }
-    var number: Double? {
-        switch self {
-        case .number(let number): return number
-        case .string(let text): return Double(text)
-        default: return nil
+
+    private static func syntaxProblem(_ error: YamlError) -> PackProblem {
+        switch error {
+        case .scanner(_, let problem, let mark, _), .parser(_, let problem, let mark, _), .composer(_, let problem, let mark, _):
+            let hint: String
+            if problem.contains("mapping values are not allowed") { hint = " Put quotes around text that contains “: ”, and check the indentation." }
+            else if problem.contains("cannot start any token") || problem.contains("tab character") { hint = " Indent with spaces, not tabs, and put quotes around text that starts with a symbol." }
+            else if problem.contains("did not find expected") { hint = " Check the indentation, brackets and quotes here and on the line above." }
+            else { hint = "" }
+            return PackProblem(mark.line, "This isn’t valid YAML: \(problem).\(hint)")
+        case .duplicatedKeysInMapping(let duplicates, let context):
+            return PackProblem(context.mark.line, "This isn’t valid YAML: “\(duplicates.joined(separator: "”, “"))” appears more than once.")
+        default: return PackProblem(nil, "This isn’t valid YAML: \(error)")
         }
     }
 }

@@ -197,7 +197,7 @@ import ConfigurationYAML
         let first = try macros.importing(original)
         macros = first.macros
         precondition(first.result.added == 2 && first.result.updated == 0 && macros.count == 3)
-        precondition(first.result.message == "Imported 2 macros from Demo (0 updated)")
+        precondition(first.result.message == "Imported Demo: 2 new" && first.result.kept.isEmpty)
         let trigger = RecordedShortcut(keyCode: 64, modifiers: cmd, keyLabel: "F17")
         macros[1].activationShortcut = trigger
         let changed = try MacroPack.parse("""
@@ -214,7 +214,9 @@ import ConfigurationYAML
         let second = try macros.importing(changed)
         macros = second.macros
         precondition(second.result.added == 1 && second.result.updated == 1 && macros.count == 4)
-        precondition(second.result.message == "Imported 2 macros from Demo (1 updated)")
+        precondition(second.result.message == "Imported Demo: 1 new, 1 updated" && second.result.kept == ["Second"], "Dropped macros are kept and reported")
+        let again = try macros.importing(changed)
+        precondition(again.macros == macros && again.result.unchanged == 2 && again.result.message == "Demo is already up to date")
         let updated = macros.first { $0.id == MacroPack.macroID(pack: "Demo", macro: "First") }!
         precondition(updated.resolvedSequence.first?.shortcut?.modifiers == cmd | shift, "Re-import replaces the keystrokes")
         precondition(updated.activationShortcut == trigger, "Re-import keeps the assigned global hotkey")
@@ -251,7 +253,6 @@ import ConfigurationYAML
 
         // Pack parse errors name the macro and the chord.
         rejected("format: rota-macro-pack/2\nname: X\nmacros:\n  - name: A\n    keys: cmd+k\n", "format", "unsupported format")
-        rejected("name: X\nmacros:\n  - name: A\n    keys: cmd+k\n", "format", "missing format")
         rejected("format: rota-macro-pack/1\nmacros:\n  - name: A\n    keys: cmd+k\n", "needs a name", "missing name")
         rejected("format: rota-macro-pack/1\nname: X\nmacros: []\n", "at least one", "empty macros")
         rejected("format: rota-macro-pack/1\nname: X\n", "macros", "missing macros")
@@ -272,6 +273,57 @@ import ConfigurationYAML
         rejected("- just\n- a list\n", "mapping", "not a mapping")
         rejected("format: [a, b]\nname: X\nmacros: []\n", "format", "format not a string")
         rejected("format: rota-macro-pack/1\nname: X\nmacros:\n  - name: &a A\n    keys: *a\n", "YAML", "anchors rejected")
+
+        // Every error carries its line, and one pass reports all of them.
+        func message(_ yaml: String) -> String {
+            do { _ = try MacroPack.parse(yaml); fatalError("Accepted \(yaml)") } catch { return error.localizedDescription }
+        }
+        let several = message("name: X\napp: Slack\nmacros:\n  Good: cmd+k\n  Bad key: cmd+foo\n  Bad step:\n    steps:\n      - cmd+k\n      - shift+bogus\n    delay: 9\n  Slow: {keys: esc, delay: 9000}\n")
+        precondition(several.components(separatedBy: "\n").map { String($0.prefix(8)) } == ["Line 2: ", "Line 5: ", "Line 9: ", "Line 11:"], several)
+        precondition(several.contains("Line 9: Macro 3 “Bad step” step 2: unknown key “bogus”"), several)
+        let many = message("name: X\nmacros:\n" + (1...9).map { "  M\($0): nope\n" }.joined())
+        precondition(many.components(separatedBy: "\n").count == 7 && many.hasSuffix("…and 3 more."), many)
+        let mistakes: [(String, String)] = [
+            ("name: X\nmacros:\n  - name: A\n    key: cmd+k\n", "Line 4: Unknown key “key” in Macro 1 “A”. Did you mean “keys”?"),
+            ("name: X\nappname: Y\nmacros:\n  A: esc\n", "Line 2: Unknown key “appname” in the pack. Did you mean “appName”?"),
+            ("name: X\nmacros:\n\t- name: A\n", "Line 3: This isn’t valid YAML"),
+            ("name: X\nmacros:\n  - name: A\n\tkeys: a\n", "spaces, not tabs"),
+            ("name: X: Y\nmacros:\n  A: esc\n", "Line 1: This isn’t valid YAML: mapping values are not allowed"),
+            ("name: X\nmacros:\n  A: [cmd+k\n", "This isn’t valid YAML"),
+            ("name: X\nmacros:\n  A: esc\n  A: tab\n", "“A” appears more than once"),
+            ("name: X\nmacros:\n  A b: esc\n  a B: tab\n", "Line 4: Macro 2 “a B” repeats another macro's name (line 3)"),
+            ("name: X\nmacros:\n  A:\n", "Line 3: Macro 1 “A” needs keys"),
+            ("name: X\nmacros:\n  A: g i\n", "steps: [g, i]"),
+            ("name: X\nmacros:\n  A: \"?\"\n", "write it as shift+/"),
+            ("name: X\nmacros:\n  A: cmd++\n", "write the + key as shift+="),
+            ("name: X\nmacros:\n  - A\n", "Line 3: Macro 1 must be a mapping"),
+            ("", "empty"), ("name: X\nmacros:\n  A: esc\n---\nname: Y\n", "Line 4: This isn’t valid YAML")
+        ]
+        for (yaml, fragment) in mistakes { precondition(message(yaml).contains(fragment), "\(yaml) → \(message(yaml))") }
+
+        // The short form means the same as the list; format is optional; text is typed as written.
+        let short = try MacroPack.parse("name: Short\nnotes:\nmacros:\n  Next tab: cmd+]\n  Inbox: [g, i]\n  Slow: {steps: [{type: 007}, {type: yes}, {type: null}], delay: 200}\n  1: esc\n")
+        let long = try MacroPack.parse("format: rota-macro-pack/1\nname: Short\nmacros:\n  - name: Next tab\n    keys: cmd+]\n  - name: Inbox\n    steps: [g, i]\n  - name: Slow\n    steps: [{type: \"007\"}, {type: \"yes\"}, {type: \"null\"}]\n    delay: 200\n  - name: 1\n    keys: esc\n")
+        precondition(short == long && short.macros[2].steps == [.text("007"), .text("yes"), .text("null")])
+        let shortAgain = try MacroPack.parse(short.yaml()); precondition(shortAgain == short)
+
+        // Names outside a–z keep distinct ids, and packs imported under the old
+        // ids update in place instead of duplicating.
+        let chinese = try MacroPack.parse("name: 微信\nmacros:\n  搜索: cmd+f\n  设置: cmd+,\n")
+        let other = try MacroPack.parse("name: 飞书\nmacros:\n  搜索: cmd+k\n")
+        var world = try [NamedHotkey]().importing(chinese).macros
+        world = try world.importing(other).macros
+        precondition(world.count == 3 && world.isValidDictionary, "One pack must not overwrite another")
+        world[0].id = "pack:macro:macro"
+        world[0].activationShortcut = trigger
+        let migrated = try world.importing(chinese)
+        precondition(migrated.macros == world && migrated.result.macroIDs[0] == "pack:macro:macro" && migrated.result.unchanged == 2)
+        let longNames = (1...2).map { String(repeating: "a", count: 100) + "\($0)" }
+        precondition(MacroPack.macroID(pack: "P", macro: longNames[0]) != MacroPack.macroID(pack: "P", macro: longNames[1]))
+        precondition(MacroPack.macroID(pack: String(repeating: "包", count: 120), macro: longNames[0]).count <= 128)
+        var strays = chinese.namedHotkeys(); strays[1].website = "https://example.com"
+        do { _ = try MacroPack(name: "Mixed", exporting: strays); fatalError("Exported two scopes as one") }
+        catch { precondition(error.localizedDescription.contains("different apps or websites")) }
 
         // Export round trip through YAML, including scope, notes and delays.
         var pack = try MacroPack(name: "Demo", exporting: macros.filter { $0.packName == "Demo" })

@@ -11,31 +11,20 @@ notes: >-
   General → Keyboard shortcuts → on. Two-key macros such as "Go to Inbox"
   press g, then i.
 macros:
-  - name: Compose
-    keys: c
-  - name: Search mail
-    keys: /
-  - name: Archive
-    keys: e
-  - name: Reply
-    keys: r
-  - name: Reply all
-    keys: a
-  - name: Forward
-    keys: f
-  - name: Newer conversation
-    keys: k
-  - name: Older conversation
-    keys: j
-  - name: Mark as read
-    keys: shift+i
-  - name: Mark as unread
-    keys: shift+u
-  - name: Send message
-    keys: cmd+return
-  - name: Go to Inbox
+  Compose: c
+  Search mail: /
+  Archive: e
+  Reply: r
+  Reply all: a
+  Forward: f
+  Newer conversation: k
+  Older conversation: j
+  Mark as read: shift+i
+  Mark as unread: shift+u
+  Send message: cmd+return
+  Go to Inbox:
     steps: [g, i]
     delay: 150
-  - name: Go to Starred
+  Go to Starred:
     steps: [g, s]
     delay: 150

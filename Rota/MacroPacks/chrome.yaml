@@ -7,31 +7,17 @@ app: com.google.Chrome
 appName: Google Chrome
 notes: Shortcuts follow Chrome's macOS defaults.
 macros:
-  - name: New tab
-    keys: cmd+t
-  - name: Close tab
-    keys: cmd+w
-  - name: Reopen closed tab
-    keys: cmd+shift+t
-  - name: Next tab
-    keys: ctrl+tab
-  - name: Previous tab
-    keys: ctrl+shift+tab
-  - name: New window
-    keys: cmd+n
-  - name: New incognito window
-    keys: cmd+shift+n
-  - name: Focus the address bar
-    keys: cmd+l
-  - name: Reload page
-    keys: cmd+r
-  - name: Bookmark this page
-    keys: cmd+d
-  - name: Find in page
-    keys: cmd+f
-  - name: Downloads
-    keys: cmd+shift+j
-  - name: History
-    keys: cmd+y
-  - name: Developer tools
-    keys: cmd+opt+i
+  New tab: cmd+t
+  Close tab: cmd+w
+  Reopen closed tab: cmd+shift+t
+  Next tab: ctrl+tab
+  Previous tab: ctrl+shift+tab
+  New window: cmd+n
+  New incognito window: cmd+shift+n
+  Focus the address bar: cmd+l
+  Reload page: cmd+r
+  Bookmark this page: cmd+d
+  Find in page: cmd+f
+  Downloads: cmd+shift+j
+  History: cmd+y
+  Developer tools: cmd+opt+i

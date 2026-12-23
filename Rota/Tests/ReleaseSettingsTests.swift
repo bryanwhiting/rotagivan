@@ -156,6 +156,10 @@ import SwiftUI
             precondition(ShortcutSettings.shared.additional == shortcutsBefore && ShortcutSettings.shared.profileActions == actionShortcutsBefore,
                 "Saved profile activation and action shortcuts must remain intact")
         }
+        // The only editor for click keys and keys that switch layers.
+        render("Pointer & scrolling", height: 1400) { host in
+            precondition(find("pointer-keys-layer", in: host) != nil, "Click and layer keys must stay editable in Settings")
+        }
         // Settings search: matching, and a jump that lands on the control itself.
         func titles(_ query: String) -> [String] { SettingsDestination.search(query).map(\.title) }
         precondition(titles("").isEmpty && titles("  ").isEmpty && titles("zzzz").isEmpty)

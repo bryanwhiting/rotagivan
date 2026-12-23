@@ -46,7 +46,7 @@ final class NavigatorHIDManager: ObservableObject {
     private var explorerProfileID: UInt32?
     private var explorerSettings: ProfileGestures?
     private var explorerDevices: ProfileDevices?
-    private var appObserver: NSObjectProtocol?
+    private var workspaceObservers: [NSObjectProtocol] = []
     private var globalClickMonitor: Any?
     private var localClickMonitor: Any?
     private var pendingAppleHUD: Timer?
@@ -77,7 +77,11 @@ final class NavigatorHIDManager: ObservableObject {
     private let gestures: GestureEngine
     private var manager: IOHIDManager?
     private var device: IOHIDDevice?
-    private var reportBuffer = [UInt8](repeating: 0, count: 64)
+    /// IOKit writes reports here from the HID thread for as long as a device is
+    /// registered, so the address must never move. The app owns one manager.
+    private let reportBuffer = UnsafeMutableBufferPointer<UInt8>.allocate(capacity: 64)
+    private var connectRetries = 0
+    private static let maximumConnectRetries = 5
 
     init(store: SettingsStore, gestures: GestureEngine? = nil, explorer: (any AppExplorerPresenting)? = nil,
          appleGestures: GestureEngine? = nil, inputPreferences: UserDefaults = .standard,
@@ -122,12 +126,21 @@ final class NavigatorHIDManager: ObservableObject {
         }
         if gestures == nil {
             foregroundAppChanged(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
-            appObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
-                object: nil, queue: .main) { [weak self] notification in
-                MainActor.assumeIsolated {
-                    self?.foregroundAppChanged((notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier)
+            let center = NSWorkspace.shared.notificationCenter
+            workspaceObservers = [
+                center.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                    object: nil, queue: .main) { [weak self] notification in
+                    MainActor.assumeIsolated {
+                        self?.foregroundAppChanged((notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier)
+                    }
+                },
+                center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.systemWillSleep() }
+                },
+                center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.systemDidWake() }
                 }
-            }
+            ]
         }
         if gestures == nil || explorer != nil {
             let explorer: any AppExplorerPresenting = explorer ?? AppExplorerController()
@@ -202,7 +215,7 @@ final class NavigatorHIDManager: ObservableObject {
     }
 
     deinit {
-        if let appObserver { NSWorkspace.shared.notificationCenter.removeObserver(appObserver) }
+        for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         if let globalClickMonitor { NSEvent.removeMonitor(globalClickMonitor) }
         if let localClickMonitor { NSEvent.removeMonitor(localClickMonitor) }
         pendingAppleHUD?.invalidate()
@@ -411,6 +424,10 @@ final class NavigatorHIDManager: ObservableObject {
     private var explorerGestureSettings: ProfileGestures {
         store.activeGestures(for: explorerSource?.isApple == true ? .apple : .navigator)
     }
+
+    /// The trackpad whose finger is down right now. Resets drain it, so the rest
+    /// of that contact is ignored until it lifts.
+    private var restingSource: TrackpadInputSource? { contactsDown ? inputRouting.source : nil }
 
     private func cancelAppleHUD() {
         pendingAppleHUD?.invalidate()
@@ -711,17 +728,19 @@ final class NavigatorHIDManager: ObservableObject {
     func stop() {
         stopClickObservation()
         explorerPointer.setLocked(false)
-        let wasTouching = contactsDown
+        // Drain a finger that is still down per device. A plain suppress flag
+        // never saw its lift once the owner was cleared, so it swallowed the
+        // next whole touch and blocked keyboard clicks until then.
+        let resting = restingSource
         started = false
         appleInput.stop()
         appleGestures.reset()
-        inputRouting.reset()
+        inputRouting.reset(draining: resting)
         contactsDown = false
         suppressUntilLift = false
         explorerSource = nil
         calibrationSource = nil
         explorer?.dismiss()
-        suppressUntilLift = wasTouching
         updateDistanceScale(nil)
         navigatorDistanceScale = nil
         appleDistanceScale = nil
@@ -738,7 +757,32 @@ final class NavigatorHIDManager: ObservableObject {
         }
         manager = nil
         device = nil
+        connectRetries = 0
         state = .stopped
+    }
+
+    /// Sleep can swallow the lift of a finger that is down. Left alone, that
+    /// contact would own input after waking and lock out the other trackpad.
+    func systemWillSleep() {
+        guard started else { return }
+        explorer?.dismiss()
+        cancelAppleHUD()
+        cancelCalibration(reason: "The Mac went to sleep. Start again.")
+        gestures.reset()
+        appleGestures.reset()
+        inputRouting.reset(draining: restingSource)
+        contactsDown = false
+        suppressUntilLift = false
+        appleClickDraining = false
+        appleClickAwaitingLiftUntil = 0
+    }
+
+    func systemDidWake() {
+        guard started else { return }
+        // Whatever was resting before sleep is gone; do not drop the first touch.
+        inputRouting.endDrains()
+        connectRetries = 0
+        if device == nil { connectPresentDevice() } else { restorePrecisionMode() }
     }
 
     /// A profile switch that keeps the same device settings: gesture state
@@ -747,11 +791,13 @@ final class NavigatorHIDManager: ObservableObject {
     /// blinks the pointer and costs the device round trips.
     func reloadProfile() {
         guard started else { return }
+        let resting = restingSource
         stopClickObservation()
         explorerPointer.setLocked(false)
         appleInput.stop()
         appleGestures.reset()
-        inputRouting.reset()
+        // A resting finger must not become a fresh tap in the new profile.
+        inputRouting.reset(draining: resting)
         contactsDown = false
         suppressUntilLift = false
         explorerSource = nil
@@ -770,36 +816,87 @@ final class NavigatorHIDManager: ObservableObject {
         UserDefaults.standard.set(Int(openResult), forKey: "debug.lastDeviceOpenResult")
         guard openResult == kIOReturnSuccess else {
             state = .error("Could not open trackpad (\(openResult)). Check Input Monitoring permission, then Reconnect.")
+            retryConnection()
             return
         }
         self.device = device
         let context = Unmanaged.passUnretained(self).toOpaque()
-        reportBuffer.withUnsafeMutableBytes { bytes in
-            guard let base = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
-            IOHIDDeviceRegisterInputReportCallback(device, base, bytes.count, Self.inputReport, context)
-        }
+        IOHIDDeviceRegisterInputReportCallback(device, reportBuffer.baseAddress!, reportBuffer.count, Self.inputReport, context)
 
-        var ptpMode: [UInt8] = [4, 3]
-        let result = IOHIDDeviceSetReport(device, kIOHIDReportTypeFeature, 4, &ptpMode, ptpMode.count)
+        let result = Self.enablePrecisionMode(device)
         UserDefaults.standard.set(Int(result), forKey: "debug.lastPTPResult")
         logger.info("Navigator matched; PTP mode result: \(result)")
         if result != kIOReturnSuccess {
             IOHIDDeviceClose(device, IOOptionBits(kIOHIDOptionsTypeNone))
             self.device = nil
             state = .error("Connected, but could not enable precision reports (\(result))")
+            retryConnection()
             return
         }
-        let product = IOHIDDeviceGetProperty(device, kIOHIDProductKey as CFString) as? String ?? "ZSA Navigator"
+        connectRetries = 0
         navigatorDistanceScale = Self.readDistanceScale(from: device)
         if inputRouting.source?.isApple != true { updateDistanceScale(navigatorDistanceScale) }
         UserDefaults.standard.set(Date(), forKey: "debug.lastConnected")
-        state = .connected(product)
+        state = .connected(Self.productName(device))
     }
 
     private func didRemove(_ device: IOHIDDevice) {
         guard self.device === device else { return }
         self.device = nil
         navigatorDisconnected()
+        // A quick replug can match before the old device's removal arrives, and
+        // that match was ignored because a device was still open.
+        connectPresentDevice(excluding: device)
+    }
+
+    nonisolated private static func enablePrecisionMode(_ device: IOHIDDevice) -> IOReturn {
+        var mode: [UInt8] = [4, 3]
+        return IOHIDDeviceSetReport(device, kIOHIDReportTypeFeature, 4, &mode, mode.count)
+    }
+
+    private func connectPresentDevice(excluding removed: IOHIDDevice? = nil) {
+        guard let manager, device == nil,
+              let present = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice>,
+              let candidate = present.first(where: { $0 !== removed }) else { return }
+        didMatch(candidate)
+    }
+
+    /// A device that just enumerated or resumed can refuse its first request.
+    private func retryConnection() {
+        guard connectRetries < Self.maximumConnectRetries, let manager else { return }
+        connectRetries += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, self.manager === manager else { return }
+            if self.device == nil { self.connectPresentDevice() } else { self.restorePrecisionMode() }
+        }
+    }
+
+    /// A USB reset during sleep returns the trackpad to mouse mode without a
+    /// removal, so Rota would look connected yet receive no reports. Runs on the
+    /// HID thread because a resuming device can take a while to answer.
+    private func restorePrecisionMode() {
+        guard let device else { return }
+        CFRunLoopPerformBlock(Self.hidRunLoop, CFRunLoopMode.commonModes.rawValue) { [weak self] in
+            let result = Self.enablePrecisionMode(device)
+            DispatchQueue.main.async {
+                guard let self, self.device === device else { return }
+                UserDefaults.standard.set(Int(result), forKey: "debug.lastPTPResult")
+                self.logger.info("Navigator precision mode after wake: \(result)")
+                if result == kIOReturnSuccess {
+                    self.connectRetries = 0
+                    let connected = State.connected(Self.productName(device))
+                    if self.state != connected { self.state = connected }
+                } else {
+                    self.state = .error("Connected, but could not enable precision reports (\(result))")
+                    self.retryConnection()
+                }
+            }
+        }
+        CFRunLoopWakeUp(Self.hidRunLoop)
+    }
+
+    nonisolated private static func productName(_ device: IOHIDDevice) -> String {
+        IOHIDDeviceGetProperty(device, kIOHIDProductKey as CFString) as? String ?? "ZSA Navigator"
     }
 
     // Separate lifecycle seam for testing a Navigator unplug while Apple owns
@@ -809,6 +906,7 @@ final class NavigatorHIDManager: ObservableObject {
         state = .looking
         gestures.reset()
         if inputRouting.source?.isApple == true {
+            inputRouting.endDrain(of: .navigator)
             updateDistanceScale(appleDistanceScale)
             return
         }
@@ -850,12 +948,6 @@ final class NavigatorHIDManager: ObservableObject {
               let dictionary = properties?.takeRetainedValue() as? [String: Any],
               let elements = dictionary["Elements"] as? [[String: Any]] else { return nil }
         return TrackpadDistanceScale(hidElements: elements)
-    }
-
-    private func received(_ report: UnsafeMutablePointer<UInt8>, length: Int, receivedAt: TimeInterval) {
-        guard manager != nil, device != nil,
-              let parsed = TrackpadReport.parse(report, length: length) else { return }
-        receive(parsed, at: receivedAt)
     }
 
     func receive(_ report: TrackpadReport, at receivedAt: TimeInterval) {
@@ -1033,7 +1125,7 @@ final class NavigatorHIDManager: ObservableObject {
         appleClickAwaitingLiftUntil = 0
         appleGestures.reset()
         if inputRouting.source?.isApple == true {
-            let interruptedSource = contactsDown ? inputRouting.source : nil
+            let interruptedSource = restingSource
             explorer?.dismiss()
             cancelCalibration(reason: "The Apple trackpad was disconnected or disabled. Start again after reconnecting.")
             inputRouting.reset(draining: interruptedSource)
@@ -1065,7 +1157,10 @@ final class NavigatorHIDManager: ObservableObject {
     nonisolated private static let deviceMatched: IOHIDDeviceCallback = { context, _, _, device in
         guard let context else { return }
         let owner = Unmanaged<NavigatorHIDManager>.fromOpaque(context).takeUnretainedValue()
-        DispatchQueue.main.async { owner.didMatch(device) }
+        DispatchQueue.main.async {
+            owner.connectRetries = 0
+            owner.didMatch(device)
+        }
     }
 
     nonisolated private static let deviceRemoved: IOHIDDeviceCallback = { context, _, _, device in
@@ -1075,15 +1170,14 @@ final class NavigatorHIDManager: ObservableObject {
     }
 
     nonisolated private static let inputReport: IOHIDReportCallback = { context, result, _, _, _, report, length in
-        guard result == kIOReturnSuccess, let context else { return }
-        let owner = Unmanaged<NavigatorHIDManager>.fromOpaque(context).takeUnretainedValue()
-        let copy = Data(bytes: report, count: length)
         let receivedAt = ProcessInfo.processInfo.systemUptime
+        // Parse here so only the finished value crosses to the main thread.
+        guard result == kIOReturnSuccess, let context,
+              let parsed = TrackpadReport.parse(report, length: length) else { return }
+        let owner = Unmanaged<NavigatorHIDManager>.fromOpaque(context).takeUnretainedValue()
         DispatchQueue.main.async {
-            copy.withUnsafeBytes { bytes in
-                guard let base = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
-                owner.received(UnsafeMutablePointer(mutating: base), length: length, receivedAt: receivedAt)
-            }
+            guard owner.device != nil else { return }
+            owner.receive(parsed, at: receivedAt)
         }
     }
 }

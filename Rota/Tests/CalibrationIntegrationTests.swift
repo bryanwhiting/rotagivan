@@ -652,6 +652,46 @@ private final class CalibrationPoster: GestureEventPosting {
             assert(session.cancellationReason != nil)
             assert(f.store.gestures(for: 1, device: .navigator) == before)
         }
+        check { f in
+            f.send(1, x: 500)
+            f.hid.stop()
+            f.send(1.02, x: 500); f.send(1.05)
+            assert(f.poster.actions == 0, "The rest of a touch held across Reconnect is ignored")
+            f.send(2, x: 500); f.send(2.03)
+            assert(f.poster.actions == 1, "The first new touch after Reconnect must work")
+            f.send(3, x: 500)
+            f.hid.stop()
+            f.send(3.03) // The lift is the first frame after Reconnect.
+            f.send(4, x: 500); f.send(4.03)
+            assert(f.poster.actions == 2, "A lift seen first after Reconnect must not cost the next touch")
+        }
+        let slept = CalibrationFixture(appleActionsEnabled: true)
+        var sleepTaps = slept.store.activeGestures
+        sleepTaps.twoFingerTap = .appExplorer
+        slept.store.updateGestures(sleepTaps, for: 1)
+        // start() stays off this Mac's hardware: with the app disabled only the
+        // lifecycle flag changes, then the synthetic reports below take over.
+        slept.store.settings.devices = ProfileDevices(navigatorEnabled: false, appleEnabled: false)
+        slept.hid.start()
+        slept.store.settings.devices = ProfileDevices()
+        slept.send(1, x: 500) // Sleep swallows this finger's lift.
+        slept.hid.systemWillSleep()
+        slept.hid.systemDidWake()
+        slept.sendApple(5, x: 500, twoFingers: true); slept.sendApple(5.03)
+        assert(slept.explorer.isVisible, "A touch lost to sleep must not lock out the other trackpad")
+        slept.explorer.dismiss()
+        slept.send(6, x: 500); slept.send(6.03)
+        assert(slept.poster.actions == 1, "The first touch after waking must work")
+        slept.send(7, x: 500)
+        let beforeSwitch = slept.poster.actions
+        slept.hid.reloadProfile()
+        slept.send(7.02, x: 500); slept.send(7.05)
+        assert(slept.poster.actions == beforeSwitch, "A finger resting through a profile switch must not tap in the new profile")
+        slept.send(8, x: 500); slept.send(8.03)
+        assert(slept.poster.actions == beforeSwitch + 1)
+        slept.hid.stop()
+        slept.finish()
+        print("Reconnect, sleep and profile-switch contact recovery passed")
         print("Calibration integration tests passed")
     }
 }

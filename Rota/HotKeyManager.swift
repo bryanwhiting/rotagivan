@@ -160,16 +160,75 @@ final class HotKeyManager {
         NotificationCenter.default.post(name: .init("local.rota.hotkey.invoked"),
             object: RecordedShortcut(keyCode: key.0, modifiers: key.1, keyLabel: label))
     }
-    private var profileKeyIdentities = Set<String>()
     private var interceptedKeys: [String: (UInt16, UInt64)] = [:]
     private var cancelledReleases = Set<String>()
     private func hotkeyIdentity(_ signature: OSType, _ id: UInt32) -> String { "\(signature):\(id)" }
-    private func remember(_ signature: OSType, _ id: UInt32, _ key: UInt32, _ carbon: UInt32) {
-        let cocoa = UInt64((carbon & 4096 != 0 ? 1 << 18 : 0) |
+    private static func cocoaModifiers(_ carbon: UInt32) -> UInt64 {
+        UInt64((carbon & 4096 != 0 ? 1 << 18 : 0) |
             (carbon & 2048 != 0 ? 1 << 19 : 0) |
             (carbon & 512 != 0 ? 1 << 17 : 0) |
             (carbon & 256 != 0 ? 1 << 20 : 0))
-        registeredKeys[hotkeyIdentity(signature, id)] = (UInt16(truncatingIfNeeded: key), cocoa)
+    }
+    private static func carbonModifiers(_ cocoa: UInt64) -> UInt32 {
+        (cocoa & (1 << 18) != 0 ? 4096 : 0) |
+            (cocoa & (1 << 19) != 0 ? 2048 : 0) |
+            (cocoa & (1 << 17) != 0 ? 512 : 0) |
+            (cocoa & (1 << 20) != 0 ? 256 : 0)
+    }
+
+    struct Registration: Hashable {
+        enum Kind: String { case profile = "NZCL", hudLayer = "RHUD", named = "RMAC", binding = "RBND" }
+        let kind: Kind
+        let id: UInt32
+        let keyCode: UInt32
+        let modifiers: UInt32
+        var signature: OSType { HotKeyManager.fourCC(kind.rawValue) }
+        var combination: String { "\(keyCode):\(modifiers)" }
+    }
+    /// Replaceable so registration can be tested without taking real keys.
+    var registerKey: (Registration) -> (OSStatus, EventHotKeyRef?) = { key in
+        var ref: EventHotKeyRef?
+        let result = RegisterEventHotKey(key.keyCode, key.modifiers,
+            EventHotKeyID(signature: key.signature, id: key.id), GetApplicationEventTarget(), 0, &ref)
+        return (result, ref)
+    }
+    var unregisterKey: (EventHotKeyRef) -> Void = { UnregisterEventHotKey($0) }
+    private typealias Wanted = (key: Registration, failure: String)
+    private var layerRefs: [Registration: EventHotKeyRef] = [:]
+    private var actionRefs: [Registration: EventHotKeyRef] = [:]
+
+    private func release(_ keys: [Registration], from refs: inout [Registration: EventHotKeyRef]) {
+        for key in keys {
+            guard let ref = refs.removeValue(forKey: key) else { continue }
+            unregisterKey(ref)
+            let identity = hotkeyIdentity(key.signature, key.id)
+            registeredKeys.removeValue(forKey: identity)
+            // Its key-up can no longer arrive.
+            usagePressed.remove(identity)
+        }
+    }
+
+    /// Changes only what differs. Each registration costs about 0.25 ms, and a
+    /// key pressed while it is briefly unregistered goes to the front app.
+    /// Returns a message for every key macOS refused.
+    private func apply(_ wanted: [Wanted], to refs: inout [Registration: EventHotKeyRef]) -> [String] {
+        let keep = Set(wanted.map(\.key))
+        release(refs.keys.filter { !keep.contains($0) }, from: &refs)
+        var problems: [String] = []
+        for (key, failure) in wanted where refs[key] == nil {
+            let (result, ref) = registerKey(key)
+            guard result == noErr, let ref else { problems.append(failure); continue }
+            refs[key] = ref
+            registeredKeys[hotkeyIdentity(key.signature, key.id)] =
+                (UInt16(truncatingIfNeeded: key.keyCode), Self.cocoaModifiers(key.modifiers))
+        }
+        return problems
+    }
+
+    private func report(_ problems: [String]) {
+        let shown = problems.prefix(3) + (problems.count > 3 ? ["\(problems.count - 3) more shortcuts have problems."] : [])
+        let message = shown.isEmpty ? nil : shown.joined(separator: "\n")
+        if ShortcutSettings.shared.error != message { ShortcutSettings.shared.error = message }
     }
     @discardableResult func routeHUDHotkey(signature: OSType, id: UInt32, down: Bool,
                                            key override: (UInt16, UInt64)? = nil) -> Bool {
@@ -232,12 +291,10 @@ final class HotKeyManager {
         explorerShortcut = shortcut
         if handler != nil { registerActions() }
     }
-    private var refs: [EventHotKeyRef?] = []
     private var handler: EventHandlerRef?
     private var pressed = Set<UInt32>()
     private var observation: AnyCancellable?
     private var actionObservation: AnyCancellable?
-    private var actionRefs: [EventHotKeyRef?] = []
     private var defaultActions: [ProfileShortcut] = []
     private var savedActions: [UInt32: [ProfileShortcut]] = [:]
     private var profileDragShortcut = ProfileShortcut(keyCode: 90)
@@ -274,7 +331,7 @@ final class HotKeyManager {
         return taps + [dragShortcut ?? primary[2]]
     }
     private var profileCombinations = Set<String>()
-    private var profileError: String?
+    private var layerProblems: [String] = []
     private var recording = false
     private var recordingObservers = Set<AnyCancellable>()
     private var activation = ProfileActivationState()
@@ -282,39 +339,6 @@ final class HotKeyManager {
 
     func install() {
         guard handler == nil else { return }
-        NotificationCenter.default.publisher(for: .configurationProfileChanged).sink { [weak self] notification in
-            guard let self, let id = notification.object as? UInt32 else { return }
-            // Layer IDs are reused across top-level profiles. Even when the
-            // default ID is unchanged, a latched layer from the old profile
-            // must not leak into the newly selected configuration.
-            self.defaultProfileID = id
-            self.activation = ProfileActivationState(defaultID: id)
-            self.onProfileChanged?(id)
-            if !self.recording {
-                let keys = ShortcutSettings.shared
-                self.register(normal: keys.normal, precision: keys.precision, additional: keys.additional)
-            }
-        }.store(in: &recordingObservers)
-        NotificationCenter.default.publisher(for: .shortcutRecordingStarted).sink { [weak self] _ in
-            guard let self else { return }
-            self.beginShortcutRecording()
-            self.onExplorerHold?(false)
-            self.onAction?(5, false)
-            (self.refs + self.actionRefs).compactMap { $0 }.forEach { UnregisterEventHotKey($0) }
-            self.refs.removeAll()
-            self.actionRefs.removeAll()
-            self.registeredKeys.removeAll()
-            self.profileKeyIdentities.removeAll()
-            self.pressed.removeAll()
-            self.activation.releaseHolds()
-            self.onProfileChanged?(self.activation.active)
-        }.store(in: &recordingObservers)
-        NotificationCenter.default.publisher(for: .shortcutRecordingStopped).sink { [weak self] _ in
-            guard let self else { return }
-            self.recording = false
-            let shortcuts = ShortcutSettings.shared
-            self.register(normal: shortcuts.normal, precision: shortcuts.precision, additional: shortcuts.additional, resetActivation: false)
-        }.store(in: &recordingObservers)
         var eventTypes = [
             EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
             EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))
@@ -345,8 +369,45 @@ final class HotKeyManager {
             }
             return noErr
         }
-        InstallEventHandler(GetApplicationEventTarget(), callback, eventTypes.count, &eventTypes, Unmanaged.passUnretained(self).toOpaque(), &handler)
+        let installed = InstallEventHandler(GetApplicationEventTarget(), callback, eventTypes.count, &eventTypes, Unmanaged.passUnretained(self).toOpaque(), &handler)
+        guard installed == noErr, handler != nil else {
+            // Without the handler every hotkey is dead. Leave it uninstalled so
+            // the next Settings open tries again.
+            handler = nil
+            report(["Rota cannot receive hotkeys (error \(installed)). Quit and reopen Rota."])
+            return
+        }
 
+        NotificationCenter.default.publisher(for: .configurationProfileChanged).sink { [weak self] notification in
+            guard let self, let id = notification.object as? UInt32 else { return }
+            // Layer IDs are reused across top-level profiles. Even when the
+            // default ID is unchanged, a latched layer from the old profile
+            // must not leak into the newly selected configuration.
+            self.defaultProfileID = id
+            self.activation = ProfileActivationState(defaultID: id)
+            self.onProfileChanged?(id)
+            if !self.recording {
+                let keys = ShortcutSettings.shared
+                self.register(normal: keys.normal, precision: keys.precision, additional: keys.additional)
+            }
+        }.store(in: &recordingObservers)
+        NotificationCenter.default.publisher(for: .shortcutRecordingStarted).sink { [weak self] _ in
+            guard let self else { return }
+            self.beginShortcutRecording()
+            self.onExplorerHold?(false)
+            self.onAction?(5, false)
+            _ = self.apply([], to: &self.layerRefs)
+            _ = self.apply([], to: &self.actionRefs)
+            self.pressed.removeAll()
+            self.activation.releaseHolds()
+            self.onProfileChanged?(self.activation.active)
+        }.store(in: &recordingObservers)
+        NotificationCenter.default.publisher(for: .shortcutRecordingStopped).sink { [weak self] _ in
+            guard let self else { return }
+            self.recording = false
+            let shortcuts = ShortcutSettings.shared
+            self.register(normal: shortcuts.normal, precision: shortcuts.precision, additional: shortcuts.additional, resetActivation: false)
+        }.store(in: &recordingObservers)
         observation = ShortcutSettings.shared.$normal.combineLatest(ShortcutSettings.shared.$precision, ShortcutSettings.shared.$additional)
             .sink { [weak self] normal, precision, additional in
                 self?.register(normal: normal, precision: precision, additional: additional)
@@ -365,19 +426,12 @@ final class HotKeyManager {
         guard !recording else { return }
         cancelHUDCaptures()
         onAction?(5, false)
-        actionRefs.compactMap { $0 }.forEach { UnregisterEventHotKey($0) }
-        actionRefs.removeAll()
-        refs.compactMap { $0 }.forEach { UnregisterEventHotKey($0) }
-        refs.removeAll()
-        registeredKeys.removeAll()
-        profileKeyIdentities.removeAll()
         pressed.removeAll()
         if resetActivation { activation = ProfileActivationState(defaultID: defaultProfileID) }
         profileHolds = [1: normal.holdToActivate ?? true, 2: precision.holdToActivate ?? true]
         for (id, shortcut) in additional { profileHolds[id] = shortcut.holdToActivate ?? true }
         profileHolds.removeValue(forKey: defaultProfileID)
         onProfileChanged?(activation.active)
-        ShortcutSettings.shared.error = nil
         let configured: [(id: UInt32, name: String, shortcut: ProfileShortcut)] =
             ([(1, "Normal", normal), (2, "Precision", precision)] +
             additional.sorted { $0.key < $1.key }.map { ($0.key, "Layer \($0.key - 97)", $0.value) })
@@ -385,31 +439,27 @@ final class HotKeyManager {
         let all = configured.filter { $0.id != defaultProfileID }
         let enabled = all.map(\.shortcut).filter(\.enabled)
         profileCombinations = Set(enabled.map { "\($0.keyCode):\($0.modifiers)" })
-        defer {
-            profileError = ShortcutSettings.shared.error
-            registerActions()
-        }
-        if Set(enabled.map { "\($0.keyCode):\($0.modifiers)" }).count != enabled.count {
-            ShortcutSettings.shared.error = "Choose a unique shortcut for each layer and mouse action."
-            return
-        }
+        layerProblems = []
+        var used = Set<String>()
+        var wanted: [Wanted] = []
         for (id, name, shortcut) in all where shortcut.enabled {
-            if shortcut.keyCode < 64 && shortcut.modifiers == 0 {
-                ShortcutSettings.shared.error = "Letter shortcuts need at least one modifier."
+            let displayName = profileName?(id) ?? name
+            guard shortcut.keyCode >= 64 || shortcut.modifiers != 0 else {
+                layerProblems.append("\(displayName) needs a modifier with a letter key.")
                 continue
             }
-            var ref: EventHotKeyRef?
-            let result = RegisterEventHotKey(shortcut.keyCode, shortcut.modifiers, EventHotKeyID(signature: Self.fourCC("NZCL"), id: id), GetApplicationEventTarget(), 0, &ref)
-            if result != noErr {
-                let displayName = profileHolds[id] != nil ? (profileName?(id) ?? name) : name
-                ShortcutSettings.shared.error = "\(displayName) shortcut is unavailable. Choose another combination."
+            let key = Registration(kind: .profile, id: id, keyCode: shortcut.keyCode, modifiers: shortcut.modifiers)
+            // One duplicate must not disable every other layer key.
+            guard used.insert(key.combination).inserted else {
+                layerProblems.append("\(displayName) uses the same shortcut as another layer.")
+                continue
             }
-            refs.append(ref)
-            if result == noErr {
-                remember(Self.fourCC("NZCL"), id, shortcut.keyCode, shortcut.modifiers)
-                profileKeyIdentities.insert(hotkeyIdentity(Self.fourCC("NZCL"), id))
-            }
+            wanted.append((key, "\(displayName) shortcut is unavailable. Choose another combination."))
         }
+        // A mouse or macro key may still hold a combination a layer now claims.
+        release(actionRefs.keys.filter { used.contains($0.combination) }, from: &actionRefs)
+        layerProblems += apply(wanted, to: &layerRefs)
+        registerActions()
     }
 
     private func registerActions() {
@@ -419,10 +469,6 @@ final class HotKeyManager {
         // Releasing before replacing registrations prevents a stuck drag on profile changes.
         onAction?(5, false)
         pressed.removeAll()
-        actionRefs.compactMap { $0 }.forEach { UnregisterEventHotKey($0) }
-        actionRefs.removeAll()
-        registeredKeys = registeredKeys.filter { profileKeyIdentities.contains($0.key) }
-        ShortcutSettings.shared.error = profileError
         hudLaunchIDs.removeAll()
         hudPressed.removeAll()
         namedHotkeyIDs.removeAll()
@@ -432,92 +478,51 @@ final class HotKeyManager {
         let actions = Self.resolvedActions(for: activation.active, defaults: defaultActions, saved: savedActions,
             customTapProfiles: customTapProfiles, defaultID: defaultProfileID, dragShortcut: profileDragShortcut)
         var used = profileCombinations
+        var problems = layerProblems
+        var wanted: [Wanted] = []
         for (index, shortcut) in actions.prefix(3).enumerated() where shortcut.enabled {
             let name = ["Click at cursor", "Double-click at cursor", "Keyboard drag"][index]
-            let combination = "\(shortcut.keyCode):\(shortcut.modifiers)"
-            guard used.insert(combination).inserted else {
-                ShortcutSettings.shared.error = "\(name) conflicts with another shortcut in this layer."
+            let key = Registration(kind: .profile, id: UInt32(index + 3), keyCode: shortcut.keyCode, modifiers: shortcut.modifiers)
+            guard key.keyCode >= 64 || key.modifiers != 0 else {
+                problems.append("\(name) needs a modifier with a letter key.")
                 continue
             }
-            guard shortcut.keyCode >= 64 || shortcut.modifiers != 0 else {
-                ShortcutSettings.shared.error = "Letter shortcuts need at least one modifier."
+            guard used.insert(key.combination).inserted else {
+                problems.append("\(name) conflicts with another shortcut in this layer.")
                 continue
             }
-            var ref: EventHotKeyRef?
-            let result = RegisterEventHotKey(shortcut.keyCode, shortcut.modifiers, EventHotKeyID(signature: Self.fourCC("NZCL"), id: UInt32(index + 3)), GetApplicationEventTarget(), 0, &ref)
-            if result != noErr { ShortcutSettings.shared.error = "\(name) shortcut is unavailable. Choose another combination." }
-            actionRefs.append(ref)
-            if result == noErr { remember(Self.fourCC("NZCL"), UInt32(index + 3), shortcut.keyCode, shortcut.modifiers) }
+            wanted.append((key, "\(name) shortcut is unavailable. Choose another combination."))
+        }
+        /// Validates one recorded shortcut and queues it. False means it was reported instead.
+        func want(_ shortcut: RecordedShortcut, _ kind: Registration.Kind, _ id: UInt32, _ name: String) -> Bool {
+            guard shortcut.isValidGlobalHotkey else {
+                problems.append("\(name) cannot be a global hotkey. Letters need a modifier.")
+                return false
+            }
+            let key = Registration(kind: kind, id: id, keyCode: UInt32(shortcut.keyCode),
+                                   modifiers: Self.carbonModifiers(shortcut.modifiers))
+            guard used.insert(key.combination).inserted else {
+                problems.append("\(name) conflicts with another global hotkey.")
+                return false
+            }
+            wanted.append((key, "\(name) is unavailable. Choose another combination."))
+            return true
         }
         for (index, layer) in hudLayers.enumerated() where layer.isAvailable(in: NSWorkspace.shared.frontmostApplication?.bundleIdentifier) {
-            guard let shortcut = layer.launchShortcut, shortcut.isPhysicalShortcut else { continue }
-            let carbonFlags = UInt32((shortcut.modifiers & (1 << 18) != 0 ? 4096 : 0) |
-                (shortcut.modifiers & (1 << 19) != 0 ? 2048 : 0) |
-                (shortcut.modifiers & (1 << 17) != 0 ? 512 : 0) |
-                (shortcut.modifiers & (1 << 20) != 0 ? 256 : 0))
-            let profileKey = ProfileShortcut(keyCode: UInt32(shortcut.keyCode), modifiers: carbonFlags, enabled: true)
-            guard shortcut.keyCode != 53, shortcut.keyCode >= 64 || profileKey.modifiers != 0,
-                  used.insert("\(profileKey.keyCode):\(profileKey.modifiers)").inserted else {
-                ShortcutSettings.shared.error = "HUD layer \(layer.name) has an invalid or conflicting launch key."; continue
-            }
-            let id = UInt32(index)
-            var ref: EventHotKeyRef?
-            let result = RegisterEventHotKey(profileKey.keyCode, profileKey.modifiers, EventHotKeyID(signature: Self.fourCC("RHUD"), id: id), GetApplicationEventTarget(), 0, &ref)
-            if result == noErr { hudLaunchIDs[id] = layer.id; actionRefs.append(ref); remember(Self.fourCC("RHUD"), id, profileKey.keyCode, profileKey.modifiers) }
-            else { ShortcutSettings.shared.error = "HUD layer \(layer.name) launch key is unavailable." }
+            guard let shortcut = layer.launchShortcut else { continue }
+            if want(shortcut, .hudLayer, UInt32(index), "HUD layer \(layer.name)") { hudLaunchIDs[UInt32(index)] = layer.id }
         }
-        if let shortcut = explorerShortcut {
-            let modifiers = UInt32((shortcut.modifiers & (1 << 18) != 0 ? 4096 : 0) |
-                (shortcut.modifiers & (1 << 19) != 0 ? 2048 : 0) |
-                (shortcut.modifiers & (1 << 17) != 0 ? 512 : 0) |
-                (shortcut.modifiers & (1 << 20) != 0 ? 256 : 0))
-            guard used.insert("\(shortcut.keyCode):\(modifiers)").inserted else {
-                ShortcutSettings.shared.error = "HUD conflicts with a pointer layer or mouse shortcut."; return
-            }
-            guard shortcut.keyCode >= 64 || modifiers != 0 else {
-                ShortcutSettings.shared.error = "HUD letter shortcuts need a modifier."; return
-            }
-            var ref: EventHotKeyRef?
-            let result = RegisterEventHotKey(UInt32(shortcut.keyCode), modifiers, EventHotKeyID(signature: Self.fourCC("NZCL"), id: 6), GetApplicationEventTarget(), 0, &ref)
-            if result != noErr { ShortcutSettings.shared.error = "HUD shortcut is unavailable. Choose another combination." }
-            actionRefs.append(ref)
-            if result == noErr { remember(Self.fourCC("NZCL"), 6, UInt32(shortcut.keyCode), modifiers) }
-        }
+        if let explorerShortcut { _ = want(explorerShortcut, .profile, 6, "HUD") }
         for (index, entry) in namedHotkeys.enumerated() {
-            guard let shortcut = entry.activationShortcut, shortcut.isValidGlobalHotkey else { continue }
-            let modifiers = UInt32((shortcut.modifiers & (1 << 18) != 0 ? 4096 : 0) |
-                (shortcut.modifiers & (1 << 19) != 0 ? 2048 : 0) |
-                (shortcut.modifiers & (1 << 17) != 0 ? 512 : 0) |
-                (shortcut.modifiers & (1 << 20) != 0 ? 256 : 0))
-            guard used.insert("\(shortcut.keyCode):\(modifiers)").inserted else {
-                ShortcutSettings.shared.error = "\(entry.name) conflicts with another global hotkey."; continue
-            }
-            let id = UInt32(index)
-            var ref: EventHotKeyRef?
-            let result = RegisterEventHotKey(UInt32(shortcut.keyCode), modifiers,
-                EventHotKeyID(signature: Self.fourCC("RMAC"), id: id), GetApplicationEventTarget(), 0, &ref)
-            if result == noErr { namedHotkeyIDs[id] = entry.id; actionRefs.append(ref); remember(Self.fourCC("RMAC"), id, UInt32(shortcut.keyCode), modifiers) }
-            else { ShortcutSettings.shared.error = "\(entry.name) hotkey is unavailable." }
+            guard let shortcut = entry.activationShortcut else { continue }
+            if want(shortcut, .named, UInt32(index), entry.name) { namedHotkeyIDs[UInt32(index)] = entry.id }
         }
         for (index, binding) in actionBindings.enumerated() {
-            guard binding.trigger.isValid, binding.action.isValid,
-                  let shortcut = binding.trigger.keyboard, shortcut.isValidGlobalHotkey else { continue }
-            let modifiers = UInt32((shortcut.modifiers & (1 << 18) != 0 ? 4096 : 0) |
-                (shortcut.modifiers & (1 << 19) != 0 ? 2048 : 0) |
-                (shortcut.modifiers & (1 << 17) != 0 ? 512 : 0) |
-                (shortcut.modifiers & (1 << 20) != 0 ? 256 : 0))
-            guard used.insert("\(shortcut.keyCode):\(modifiers)").inserted else {
-                ShortcutSettings.shared.error = "\(binding.trigger.title) conflicts with another global hotkey."
-                continue
-            }
-            let id = UInt32(index)
-            var ref: EventHotKeyRef?
-            let result = RegisterEventHotKey(UInt32(shortcut.keyCode), modifiers,
-                EventHotKeyID(signature: Self.fourCC("RBND"), id: id), GetApplicationEventTarget(), 0, &ref)
-            if result == noErr { bindingActions[id] = binding.action; actionRefs.append(ref); remember(Self.fourCC("RBND"), id, UInt32(shortcut.keyCode), modifiers) }
-            else { ShortcutSettings.shared.error = "\(binding.trigger.title) is unavailable."
-            }
+            guard binding.action.isValid, binding.trigger.gesture == nil, let shortcut = binding.trigger.keyboard else { continue }
+            if want(shortcut, .binding, UInt32(index), binding.trigger.title) { bindingActions[UInt32(index)] = binding.action }
         }
+        problems += apply(wanted, to: &actionRefs)
+        report(problems)
     }
 
     private func handle(id: UInt32, down: Bool) {
@@ -541,7 +546,7 @@ final class HotKeyManager {
         if previous != current { registerActions() }
     }
 
-    private static func fourCC(_ string: String) -> OSType {
+    nonisolated private static func fourCC(_ string: String) -> OSType {
         string.utf8.reduce(0) { ($0 << 8) + OSType($1) }
     }
 }

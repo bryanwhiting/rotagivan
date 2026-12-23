@@ -3,21 +3,18 @@ import SwiftUI
 struct ScrollCurveEditor: View {
     @Binding var profile: MotionProfile
     var showGraph = true
+    @AppStorage("settings.scrollFineTuneExpanded") private var showFineTune = false
     private var curve: ScrollResponse { profile.resolvedScrollResponse }
 
     var body: some View {
         VStack(alignment:.leading, spacing:10) {
             if showGraph {
-                HStack {
-                    Text("Scroll response").font(.system(size:12,weight:.semibold))
-                    Spacer()
-                    if profile.scrollResponse != nil {
-                        Button { profile.scrollResponse = nil } label: { Image(systemName:"arrow.uturn.backward") }
-                            .buttonStyle(.plain).help("Restore the previous speed and acceleration settings")
-                            .accessibilityLabel("Restore previous scrolling")
-                    }
+                TuningPresetBar(title: "Speed", value: $profile, presets: MotionProfile.scrollPresets,
+                    resetHelp: "Return to your original scrolling, before any preset or curve") { current in
+                    var profile = current
+                    profile.scrollResponse = nil
+                    return profile
                 }
-                Text("Scroll sensitivity ↑ · √ scale").font(.caption2).foregroundStyle(.secondary)
                 graph.frame(height:132)
                 HStack {
                     Text("Slow").foregroundStyle(.teal)
@@ -26,21 +23,23 @@ struct ScrollCurveEditor: View {
                     Spacer()
                     Text("Fast").foregroundStyle(.orange)
                 }.font(.system(size:10,weight:.medium))
+                Text("Scroll this page with Navigator to try it").font(.caption).foregroundStyle(.secondary)
+                RotaDisclosure("Fine-tune", isExpanded: $showFineTune) { parameters.padding(.top, 8) }
+            } else {
+                parameters
             }
+        }
+    }
+
+    private var parameters: some View {
+        VStack(alignment:.leading, spacing:10) {
             parameter("Slow speed", value:endpoint(fast:false))
             parameter("Fast speed", value:endpoint(fast:true))
-            parameter("Transition point", value:Binding(get:{curve.transitionPercent},set:{percent in
+            parameter("Speeds up at", value:Binding(get:{curve.transitionPercent},set:{percent in
                 var edited = curve; edited.transitionPercent = percent
                 profile.scrollResponse = edited.sanitized
             }))
-            if showGraph {
-                Text("Move the transition right to stay slow longer. Drag the dashed line or use the sliders. Equal Slow and Fast speeds give constant sensitivity.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                if profile.scrollResponse == nil {
-                    Text("Current scrolling is preserved until you edit a control.")
-                        .font(.caption2).foregroundStyle(.secondary)
-                }
-            }
+            .help("Move right to stay slow longer. You can also drag the dashed line on the graph.")
         }
     }
 
@@ -81,7 +80,7 @@ struct ScrollCurveEditor: View {
                 profile.scrollResponse = edited.sanitized
             })
             .accessibilityElement(children:.ignore)
-            .accessibilityLabel("Scroll response curve. Use the Slow speed, Fast speed, and Transition point controls below.")
+            .accessibilityLabel("Scroll response curve. Pick a preset above or open Fine-tune below.")
         }
     }
 

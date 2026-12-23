@@ -214,7 +214,7 @@ struct NavigatorPanel: View {
                 }
             }), options: store.configurationProfiles.map { RotaOption($0.name, value: $0.id) }, fill: true)
             Text("Pointer & scrolling · all layers").font(.caption).foregroundStyle(.secondary)
-            speedSlider("Fine Speed", value: curveEndpoint(fast: false), scale: .cursorGain, fractionDigits: 1)
+            speedSlider("Slow Speed", value: curveEndpoint(fast: false), scale: .cursorGain, fractionDigits: 1)
             speedSlider("Fast Speed", value: curveEndpoint(fast: true), scale: .cursorGain, fractionDigits: 1)
             RotaDisclosureSection("Scrolling") {
                 ScrollCurveEditor(profile:Binding(get:{store.activeProfile},set:{store.updatePointerMotion($0)}),showGraph:false)

@@ -5,7 +5,8 @@ struct CalibrationSettingsView: View {
     @ObservedObject var hid: NavigatorHIDManager
 
     @State private var device: GestureDevice
-    @State private var cardsReady = false
+    /// Closed by default: its controls are most of this pane's layout cost.
+    @AppStorage("settings.calibrationAdvancedExpanded") private var showAdvanced = false
     private var layerID: UInt32 { store.defaultProfileID }
 
     init(store: SettingsStore, hid: NavigatorHIDManager, initialDevice: GestureDevice = .apple) {
@@ -14,16 +15,14 @@ struct CalibrationSettingsView: View {
         _device = State(initialValue: initialDevice)
     }
 
+    private var undoScope: String { "\(device.rawValue)/\(store.activeConfigurationID)" }
+
     private var separatesAppleActions: Bool {
         device == .apple && !store.settings.resolvedDevices.shareTapActions
     }
 
     private var needsCustomization: Bool {
         separatesAppleActions && store.settings.devices?.appleLayerGestures?[layerID] == nil
-    }
-
-    private var selectedLayerName: String {
-        "Default tap layer"
     }
 
     private var editableGestures: ProfileGestures {
@@ -40,85 +39,58 @@ struct CalibrationSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Tap calibration")
-                    .font(.system(size: 24, weight: .semibold))
-                Text("Teach Rota your tap rhythm, then tune recognition for every tap and tap-and-swipe family.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline) {
+                Text("Tap calibration").font(.system(size: 24, weight: .semibold))
+                Spacer()
+                RotaSegmented("Trackpad", selection: $device, values: GestureDevice.allCases) { $0.title }
             }
 
-            scopeBar
+            // Undo belongs to the device and profile it changed.
+            TapCalibrationSettingsView(store: store, hid: hid, device: $device).id(undoScope)
 
-            TapCalibrationSettingsView(store: store, hid: hid, device: $device)
-
-            // The recognition cards are the bulk of this pane's layout; showing the
-            // scope bar first and the cards a frame later makes the tab open at once.
-            if !cardsReady {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity)
-                    .task { cardsReady = true }
-            } else if needsCustomization {
+            if needsCustomization {
                 inheritedCard
             } else {
-                tapRecognitionCard
-                swipeRecognitionCard
+                swipeSensitivityCard.id(undoScope)
+            }
+
+            RotaDisclosure("Advanced", isExpanded: $showAdvanced) {
+                VStack(alignment: .leading, spacing: 18) {
+                    RotaCard("Timing", systemImage: "timer") { TapTimingAdjustments(store: store, device: device) }
+                    if !needsCustomization {
+                        tapRecognitionCard
+                        swipeRecognitionCard
+                    }
+                }
+                .padding(.top, 10)
             }
         }
         .font(.system(size: 12))
     }
 
-    private var scopeBar: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("CALIBRATION SCOPE")
-                .font(.system(size: 9, weight: .bold, design: .monospaced))
-                .tracking(1.3)
-                .foregroundStyle(.secondary)
-            HStack(spacing: 14) {
-                RotaSegmented("Trackpad", selection: $device, values: GestureDevice.allCases) { $0.title }
-
-                Label("Default tap layer", systemImage: "hand.tap")
-                    .font(.callout.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if device == .apple && store.settings.resolvedDevices.shareTapActions {
-                Label("Timing is calibrated for Apple trackpads. Apple tap actions also require a close, stationary two-finger tap.",
-                      systemImage: "link")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+    private var inheritedCard: some View {
+        RotaCard("Swipe sensitivity", systemImage: "hand.draw",
+                 subtitle: "Apple trackpads use the shared tap and swipe settings.") {
+            Button("Customize for Apple trackpads") { enableCustomization() }
+                .help("Starts from the current values. Assigned actions stay the same.")
         }
-        .padding(14)
-        .background(Color.teal.opacity(0.055), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.teal.opacity(0.18)))
     }
 
-    private var inheritedCard: some View {
-        calibrationCard("Recognition inherited", icon: "arrow.triangle.branch") {
-            Text(separatesAppleActions
-                 ? "\(selectedLayerName) currently uses the shared tap and swipe recognition settings on Apple trackpads."
-                 : "Apple trackpads currently use the shared tap and swipe recognition settings.")
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Button("Customize Apple tap settings") {
-                enableCustomization()
-            }
-            Text("This uses the currently inherited values as the starting point. Action assignments remain unchanged.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+    private var swipeSensitivityCard: some View {
+        RotaCard {
+            TuningPresetBar(title: "Swipe sensitivity", value: gestureBinding, presets: ProfileGestures.swipeSensitivityPresets,
+                resetHelp: "Return every tap + swipe to its default distance and timing") { $0.resettingSwipeRecognition() }
+            SwipeDistancePreview(distances: editableGestures.swipeDistances, scale: hid.distanceScale)
         }
     }
 
     private var tapRecognitionCard: some View {
-        calibrationCard("Tap recognition", icon: "hand.tap") {
-            Text("These thresholds cover single, double, and triple taps with either one or two fingers in \(selectedLayerName).")
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 8) {
-                coveragePill("1 finger · tap / double / triple", icon: "hand.point.up.left")
-                coveragePill("2 fingers · tap / double / triple", icon: "hand.raised")
-            }
-
-            Divider()
+        RotaCard("Taps", systemImage: "hand.tap", subtitle: "Every one- and two-finger tap.", accessory: {
+            let defaults = editableGestures.resettingTapRecognition()
+            Button("Reset") { updateGestures(defaults) }
+                .buttonStyle(.rotaGhost).controlSize(.small)
+                .disabled(defaults == editableGestures).accessibilityLabel("Reset tap recognition")
+        }) {
             tapImpactSpeed
             Toggle("Keep cursor still while tapping", isOn: Binding(get: {
                 editableGestures.gestures.resolvedKeepCursorStillForTaps
@@ -132,22 +104,13 @@ struct CalibrationSettingsView: View {
                 units: gesture(\.tapMaxMovement),
                 scale: hid.distanceScale,
                 range: 0...ProfileMaximum.tapMovement,
-                explanation: "Maximum movement that still counts as a tap. Two-finger taps use accumulated movement."
+                explanation: "The most a finger can move and still count as a tap."
             )
-            if editableGestures.gestures.resolvedKeepCursorStillForTaps {
-                Text("Movement inside this radius is treated as tap wobble and does not move the cursor. Holding past Tap impact speed starts normal tracking.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
     }
 
     private var swipeRecognitionCard: some View {
-        calibrationCard("Tap + swipe recognition", icon: "hand.draw") {
-            Text("Tune all four gesture families here. Direction assignments stay in HUD.")
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        RotaCard("Each tap + swipe", systemImage: "hand.draw") {
             LayerSwipeRecognitionEditor(gestures: gestureBinding, distanceScale: hid.distanceScale)
         }
     }
@@ -162,49 +125,25 @@ struct CalibrationSettingsView: View {
             updateGestures(profile)
         })
         return VStack(alignment: .leading, spacing: 4) {
-            Text("Tap impact speed").foregroundStyle(.secondary)
+            Text("Tap length").foregroundStyle(.secondary)
             HStack(spacing: 10) {
                 Slider(
                     value: milliseconds,
-                    in: 0...min(1_000, max(10, store.settings.sliderBaseline(for: layerID).tapImpactSpeed * 2_000)),
-                    step: 10
+                    in: 0...min(1_000, max(10, store.settings.sliderBaseline(for: layerID).tapImpactSpeed * 2_000))
                 )
-                .accessibilityLabel("Tap impact speed in milliseconds")
+                .accessibilityLabel("Tap length in milliseconds")
                 TextField("Milliseconds", value: milliseconds, format: .number.precision(.fractionLength(0)))
                     .textFieldStyle(.roundedBorder)
                     .multilineTextAlignment(.trailing)
                     .monospacedDigit()
                     .frame(width: 58)
-                    .accessibilityLabel("Tap impact speed in milliseconds")
+                    .accessibilityLabel("Tap length in milliseconds")
                 Text("ms").foregroundStyle(.secondary)
             }
-            Text("Maximum finger-down time for a tap. Lower values require a quicker lift.")
+            Text("The longest a finger can stay down and still count as a tap.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-    }
-
-    private func calibrationCard<Content: View>(_ title: String, icon: String,
-                                                @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 13) {
-            Label(title, systemImage: icon)
-                .font(.headline)
-            Divider()
-            content()
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.1)))
-    }
-
-    private func coveragePill(_ title: String, icon: String) -> some View {
-        Label(title, systemImage: icon)
-            .font(.caption.weight(.medium))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func gesture(_ key: WritableKeyPath<GestureSettings, Double>) -> Binding<Double> {
@@ -226,5 +165,40 @@ struct CalibrationSettingsView: View {
     private func enableCustomization() {
         let inherited = store.settings.effectiveGestures(for: layerID)
         store.updateAppleGestures(inherited, for: layerID)
+    }
+}
+
+/// How far a swipe must travel, drawn against the longest distance allowed.
+private struct SwipeDistancePreview: View {
+    let distances: ClosedRange<Double>
+    let scale: TrackpadDistanceScale?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var label: String {
+        func text(_ units: Double) -> String {
+            (scale?.millimeters(from: units) ?? units).formatted(.number.precision(.fractionLength(scale == nil ? 0 : 1)))
+        }
+        let unit = scale == nil ? "units" : "mm"
+        return distances.lowerBound == distances.upperBound
+            ? "Swipe at least \(text(distances.lowerBound)) \(unit)"
+            : "Swipe at least \(text(distances.lowerBound))–\(text(distances.upperBound)) \(unit), depending on the gesture"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            GeometryReader { proxy in
+                let length = distances.upperBound / 240 * proxy.size.width
+                ZStack(alignment: .leading) {
+                    Capsule().fill(RotaTokens.subtleFill)
+                    Capsule().fill(RotaTokens.accent.opacity(0.3)).frame(width: length)
+                    Circle().fill(RotaTokens.accent).frame(width: 14, height: 14).offset(x: length - 14)
+                }
+                .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: length)
+            }
+            .frame(height: 14)
+            Text(label).font(.caption).foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
     }
 }

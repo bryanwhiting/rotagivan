@@ -67,6 +67,27 @@ struct ScrollResponse: Codable, Equatable {
 }
 
 extension MotionProfile {
+    /// Presets change only the scroll curve, never direction or coasting.
+    static let scrollPresets: [TuningPreset<Self>] = [
+        scrollPreset("Precise", "Short, careful scrolling.", ScrollResponse(slowMultiplier: 0.3, fastMultiplier: 1)),
+        scrollPreset("Medium", "Gentle when slow, longer when fast.", ScrollResponse(slowMultiplier: 0.6, fastMultiplier: 2.2)),
+        scrollPreset("Fast", "Covers long pages quickly.", ScrollResponse(slowMultiplier: 1, fastMultiplier: 3.5)),
+        scrollPreset("Linear", "The same speed however fast you move.", ScrollResponse(slowMultiplier: 1, fastMultiplier: 1)),
+    ]
+
+    private static func scrollPreset(_ name: String, _ help: String, _ curve: ScrollResponse) -> TuningPreset<Self> {
+        TuningPreset(name: name, help: help) { current in
+            // An untouched profile that already scrolls this way needs no curve.
+            // Any constant speed is already linear, whatever its value.
+            let now = current.resolvedScrollResponse
+            let isLinear = curve.slowMultiplier == curve.fastMultiplier && now.slowMultiplier == now.fastMultiplier && now.slowMultiplier > 0
+            guard now != curve, !isLinear else { return current }
+            var profile = current
+            profile.scrollResponse = curve
+            return profile
+        }
+    }
+
     var resolvedScrollResponse: ScrollResponse { (scrollResponse ?? ScrollResponse(legacy:self)).sanitized }
 
     /// Exact legacy behavior until the user edits the curve. The graph uses

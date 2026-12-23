@@ -30,6 +30,9 @@ and `--only-macro` times a three-chord macro without posting keys.
 | Settings window: HUD page, no layers | 108 ms | 81 ms | Preview faces drop the material, drop shadow and per-label shadows; the navigator and side panes use a flat tint instead of a material over the opaque window. |
 | Settings window: HUD page, 12 layers | 360 ms | 173 ms | Each satellite face is one GPU raster (`drawingGroup`). Remaining cost is one full HUD layout per layer. |
 | Settings window: Calibration tab (opened on demand) | 188 ms | 59 ms | The scope bar and calibration control show at once; the recognition cards lay out one frame later. |
+| Calibration pane alone, main-thread CPU until settled | 98 ms | 37 ms | Per-gesture controls live in a closed Advanced section and are not laid out until opened. |
+| Calibration millisecond sliders opened | 2,400 ms | 123 ms (whole Advanced section) | The sliders had a 1 ms `step`, and macOS lays out a tick mark per step (up to 700 each). Values are still rounded by the binding. |
+| Pointer and scroll tuning cards | 52 ms | 30 ms | Presets and graph show at once; parameter sliders are behind Fine-tune. |
 | Voice/action registry build (`VoiceActionRegistry.make`, 600 apps) — every HUD open, MCP call and usage-tracker refresh | 60 ms | 0.6 ms | Base and finished lists cached per settings/applications/scope; record ids computed once instead of hashing JSON on every access. |
 | MCP tool call round trip (`get_settings_summary`) | 62 ms | 0.7 ms | Same cache; the socket itself costs under 0.1 ms. `list_actions` 82 → 4 ms. |
 | Launcher catalog per keystroke | rebuilt 966 rows + compared | reused | Catalog array rebuilt only when a snapshot arrives. |
@@ -54,8 +57,6 @@ Also found and fixed: 25,174 leftover `UserDefaults` suite files from test runs 
 
 - Voice mode latency is dominated by the speech provider; nothing on the main
   thread blocks it.
-- The Calibration tab's 190 ms is paid once per visit; its cards could be
-  made lazy if it is opened often.
 - HUD workspace cost still scales ~9 ms per layer for the full-detail satellite
   faces. Rendering faces to cached images would remove it at the cost of
   stale previews while editing.

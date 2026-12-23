@@ -7,6 +7,18 @@ struct CursorResponseTests {
     }
 
     static func main() throws {
+        var handTuned = CursorResponse.balanced
+        handTuned.smoothing = 62; handTuned.fastRelease = 0.19; handTuned.fineGain = 0.5
+        precondition(!CursorResponse.presets.contains { $0.matches(handTuned) }, "Hand tuning shows as Custom")
+        for (index, preset) in CursorResponse.presets.enumerated() {
+            let curve = preset.apply(handTuned)
+            precondition(curve == curve.sanitized && curve.smoothing == 62 && curve.fastRelease == 0.19,
+                "\(preset.name) is in range and keeps smoothing and falloff")
+            precondition(CursorResponse.presets.indices.filter { CursorResponse.presets[$0].matches(curve) } == [index])
+        }
+        precondition(CursorResponse.presets[1].matches(.balanced), "Reset lands on Medium")
+        handTuned.fastGain = handTuned.fineGain
+        precondition(CursorResponse.presets[3].matches(handTuned), "Any constant speed is Linear")
         let speedScale = SettingsScale.cursorGain
         close(speedScale.value(for: 0), 0, "Speed zero remains stopped")
         close(speedScale.value(for: 100), CursorResponse.maximumGain, "Top speed unchanged")

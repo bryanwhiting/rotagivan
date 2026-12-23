@@ -611,7 +611,8 @@ struct ContentView: View {
                 RotaOption("macOS Trackpad", value: GestureDevice.apple, systemImage: "rectangle.and.hand.point.up.left")])
                 .accessibilityIdentifier("pointer-device-picker")
             if pointerDevice == .navigator {
-                navigatorPointerSettings.accessibilityIdentifier("pointer-pane-navigator")
+                navigatorPointerSettings.id(store.activeConfigurationID) // Preset Undo stays in its profile.
+                    .accessibilityIdentifier("pointer-pane-navigator")
             } else {
                 macOSPointerSettings.accessibilityIdentifier("pointer-pane-macos")
             }

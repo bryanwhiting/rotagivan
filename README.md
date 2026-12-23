@@ -420,7 +420,7 @@ choose. Details in [docs/sync.md](docs/sync.md).
 wobble inside **Tap movement radius** is ignored while the touch can still be
 a tap. The action fires at the stationary cursor on lift with no extra click
 delay, and recognized taps do not start cursor glide. Ignored movement is never
-replayed as a jump. Move beyond the radius or hold past **Tap impact speed** to
+replayed as a jump. Move beyond the radius or hold past **Tap length** to
 begin normal tracking; protection does not re-engage during that touch.
 
 A larger radius steadies taps but delays the start of small intentional motion.
@@ -464,8 +464,9 @@ available only when the one-finger tap action is **Left click**.
 
 ### Scroll response curve
 
-Each layer's **Scrolling** section now has a compact response graph and three
-0–100 controls: **Slow speed**, **Fast speed**, and **Transition point**. The
+The **Scrolling** card offers Precise, Medium, Fast and Linear presets above a
+response graph, with Undo and Reset. **Fine-tune** opens three 0–100 controls:
+**Slow speed**, **Fast speed**, and **Speeds up at**. The
 curve blends smoothly between the two sensitivities as finger speed increases.
 Raise the transition to retain the slow response longer; drag the dashed line
 to position it directly. Equal endpoints give constant sensitivity. Endpoint
@@ -811,11 +812,11 @@ tracking resumes. No mouse-down is posted while deciding. Release ends a drag.
 A quick stationary second contact remains a double tap, so double-tap-then-swipe
 and triple taps can still be used.
 
-**Calibrate tap + swipe…** captures 10 valid attempts, suppressing pointer and
-shortcut output. **Apply** sets this gesture's start gap and duration to their
-medians (clamped to the supported ranges); it does not change double-tap timing,
-distance, bindings, or enablement. Slow holds over 300 ms are rejected. Increase
-the duration manually if the median cutoff misses your slower attempts.
+**Calibrate tap + swipe…** captures 5 tries, suppressing pointer and shortcut
+output. **Apply** sets this gesture's start gap and duration to learned limits
+(see [Calibrate gesture timing](#calibrate-gesture-timing)); it does not change
+double-tap timing, distance, bindings, or enablement. Slow holds over 300 ms are
+rejected.
 
 The feature is off until enabled with at least one binding. When configured,
 single-click output waits for a possible swipe, and held drags wait for the
@@ -898,35 +899,35 @@ then choose double tap, triple tap, tap + swipe, or double tap + swipe.
 Calibration is shared by every current and future action layer in this top-level
 profile, including custom layers. It does not require enabling an action first.
 Each device keeps separate timing even when tap actions are shared across devices.
-With the trackpad connected, the guide collects 10 valid one-finger attempts.
-Wait for the ready prompt between attempts. Invalid attempts do not count.
+With the trackpad connected, the guide collects 5 one-finger tries. Wait for the
+ready prompt between them. A try that does not count says why, for example that
+the finger stayed down too long or the swipe was too short.
 Cursor movement, clicking, dragging, and gesture shortcuts are suppressed
 while collecting samples; press Escape to cancel at any time. Input resumes
-after the tenth attempt so you can review and apply the result.
+after the fifth try so you can review and apply the result.
 
-**Calibrate triple tap…** records ten three-tap attempts. It calculates separate
-medians for lift 1 → lift 2 and lift 2 → lift 3, then shows their sum as the
-combined rhythm. Apply saves each interval independently (50–600 ms, rounded to
-milliseconds); both one- and two-finger triple taps use these timings. When a
-triple-tap action is configured, its first interval governs the first pair and
-its second interval governs the third tap. The ordinary double-tap setting is
-not overwritten. Older layers fall back to the existing double-tap interval.
+**Calibrate triple tap…** learns lift 1 → lift 2 and lift 2 → lift 3 separately;
+both one- and two-finger triple taps use these timings. When a triple-tap action
+is configured, its first interval governs the first pair and its second interval
+governs the third tap. The ordinary double-tap setting is not overwritten. Older
+layers fall back to the existing double-tap interval.
 
 Double-tap timing measures the first lift to the second lift. Swipe calibration
 also measures the second lift to the third touchdown; finish that third contact
-with a swipe and lift. The median is the average of the two middle values from
-10 attempts. **Apply** saves those medians (rounded to milliseconds), bounded
-by the supported 50–600 ms double-tap delay and 100–800 ms swipe window. There
-is no hidden timing cushion: slower-than-median attempts may need a slightly
-larger delay/window afterward. This changes only those timing settings, not
-your actions, tap movement radius, swipe distance, or cursor settings. The
-shared double-tap delay also applies to two-finger double taps.
+with a swipe and lift. The learned limit is your median plus room for your own
+spread: the larger of 30% and three scaled median absolute deviations, at most
+1.8 times the median. One hesitant try therefore barely moves it. **Apply** saves
+whole milliseconds within 50–600 ms for taps and 100–800 ms for swipe windows.
+Tries slower than those ranges are rejected, because no setting could recognize
+them. This changes only those timing settings, not your actions, tap movement
+radius, swipe distance, or cursor settings. The shared double-tap delay also
+applies to two-finger double taps. **Reset** forgets a device's learned timing.
 
 Cancel, closing settings, or switching away from the app leaves settings
 unchanged and releases capture. Disconnecting, disabling, or changing the
 reference layer's tap settings cancels capture. Changing the active layer or
 top-level profile also cancels capture so an interrupted test cannot save stale
-results. Use **Timing adjustments (milliseconds)** in General for manual edits.
+results. Use **Advanced → Timing** for manual edits.
 Existing layer timing is preserved until that timing is calibrated or edited
 there; before then, the controls display the default layer's values. Shared
 calibration overrides timing, not actions, and is included in YAML and sync.
@@ -1062,11 +1063,11 @@ The curve is a log-normal cumulative distribution, not editable segments:
 `gain(v) = fine + (fast - fine) * Phi(log(v / center) / width)`.
 At zero speed the gain is Fine; at high speeds it approaches Fast smoothly.
 This is a sensitivity cap, not an absolute pixels-per-second speed limit.
-All controls display 0–100:
+Open **Fine-tune** for these 0–100 controls:
 
-- **Fine / Fast speed**: low/high sensitivity (internal gain 0–3.36). A precision taper dedicates more of the 0–100 control range to low gains, with decimal entry in settings and matching menu-bar controls. Fine cannot exceed Fast. Equal values disable acceleration; both at zero disable cursor movement.
-- **Transition center**: the halfway speed, logarithmically scaled from 100 to 4,000 device units/second. Higher keeps fine control longer.
-- **Transition width**: log-space sigma, 0.35–1.25. Higher makes the transition broader and less steep around the center. A nonzero minimum prevents a near-step response.
+- **Slow / Fast speed**: low/high sensitivity (internal gain 0–3.36). A precision taper dedicates more of the 0–100 control range to low gains, with decimal entry in settings and matching menu-bar controls. Slow cannot exceed Fast. Equal values disable acceleration; both at zero disable cursor movement.
+- **Speeds up at**: the halfway speed, logarithmically scaled from 100 to 4,000 device units/second. Higher keeps fine control longer.
+- **Blend width**: log-space sigma, 0.35–1.25. Higher makes the transition broader and less steep around the center. A nonzero minimum prevents a near-step response.
 - **Smoothing**: temporal filtering of speed and sensitivity, separate from the shape of the curve.
 
 Fine/Fast control positions use `gain = 3.36 * expm1(4 * position / 100) / expm1(4)`.
@@ -1101,11 +1102,12 @@ Sensitivity changes are eased in relative
 terms and rate-limited through steep bends, with a quicker return to fine
 control. Smoothing 0 bypasses both filters. The live dot shows applied gain, so
 it can temporarily sit off the steady-state curve during a transition.
-Falloff after lift opens an audio-style envelope: choose Fine or Fast, drag the
+Falloff after lift opens an audio-style envelope: choose Slow or Fast, drag the
 end for duration and the middle for decay shape. A zero tail stops immediately;
 the maximum tail is 450 ms. Tap/keyboard/physical drags do not coast after lift.
-Balanced, Precision, and Wide sweep presets are optional; Undo preset restores
-the preceding curve. Existing node layers retain their endpoint gains, smoothing,
+Precise, Medium, Fast and Linear presets change the speed curve but keep
+smoothing and falloff. Undo restores the preceding curve; Reset returns all of it
+to Medium. Existing node layers retain their endpoint gains, smoothing,
 and falloff parameters; the old halfway speed is estimated by interpolation and
 the transition is replaced with a broad sigma of 0.75. Pre-node layers derive
 the endpoints and center from legacy motion settings. New saves contain only

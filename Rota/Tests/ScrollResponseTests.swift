@@ -2,6 +2,17 @@ import Foundation
 
 @main struct ScrollResponseTests {
     static func main() throws {
+        let untouched = MotionProfile.normal
+        precondition(MotionProfile.scrollPresets.last!.matches(untouched), "Default scrolling is Linear without writing a curve")
+        var constant = untouched; constant.scrollMultiplier = 1.4
+        precondition(MotionProfile.scrollPresets.last!.matches(constant), "Any constant speed is Linear")
+        for (index, preset) in MotionProfile.scrollPresets.enumerated() {
+            let tuned = preset.apply(untouched)
+            precondition(MotionProfile.scrollPresets.indices.filter { MotionProfile.scrollPresets[$0].matches(tuned) } == [index])
+            var onlyCurve = tuned; onlyCurve.scrollResponse = nil
+            precondition(tuned.resolvedScrollResponse == tuned.resolvedScrollResponse.sanitized && onlyCurve == untouched,
+                "\(preset.name) changes only the scroll curve")
+        }
         var curve = ScrollResponse(slowMultiplier:0.1,fastMultiplier:3,transitionSpeed:1200)
         precondition(abs(curve.gain(at:1200)-1.55)<1e-12)
         precondition(curve.gain(at:0)==0.1 && curve.gain(at:.infinity)==3)

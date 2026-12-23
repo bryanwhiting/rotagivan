@@ -1,5 +1,50 @@
 import SwiftUI
 
+/// Plain presets with Undo and Reset. Used by every tuning card, so they all
+/// work the same way.
+struct TuningPresetBar<Value: Equatable>: View {
+    let title: String
+    @Binding var value: Value
+    let presets: [TuningPreset<Value>]
+    var resetHelp = "Return to the default"
+    let reset: (Value) -> Value
+    @State private var change: (before: Value, after: Value)?
+
+    private var current: Int? { presets.firstIndex { $0.matches(value) } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: RotaTokens.Space.s) {
+            HStack(spacing: RotaTokens.Space.xs) {
+                Text(title).font(.system(size: 12, weight: .semibold))
+                if current == nil { Text("Custom").font(.caption).foregroundStyle(.secondary) }
+                Spacer()
+                // Any later edit makes the saved copy out of date, so Undo goes away.
+                if let change, change.after == value {
+                    Button("Undo") { value = change.before; self.change = nil }
+                        .accessibilityLabel("Undo \(title.lowercased()) change")
+                }
+                Button("Reset") { apply(reset) }
+                    .disabled(reset(value) == value)
+                    .help(resetHelp).accessibilityLabel("Reset \(title.lowercased())")
+            }
+            .buttonStyle(.rotaGhost).controlSize(.small)
+            RotaSegmented(title, selection: Binding(get: { current }, set: { index in
+                if let index { apply(presets[index].apply) }
+            }), options: presets.indices.map { RotaOption(presets[$0].name, value: Optional($0)) }, fill: true)
+                .controlSize(.small)
+            Text(current.map { presets[$0].help } ?? "Your current tuning. Pick a preset to replace it.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func apply(_ edit: (Value) -> Value) {
+        let before = value, after = edit(before)
+        guard after != before else { return }
+        value = after
+        change = (before, after)
+    }
+}
+
 /// An audio-style transfer-curve editor. All paths are sampled from the exact
 /// functions used by GestureEngine; the graph is never a decorative preview.
 struct MotionCurveEditor: View {
@@ -11,115 +56,77 @@ struct MotionCurveEditor: View {
     @State private var showRelease = false
     @State private var fastRelease = false
     @State private var releaseDrag: Int?
-    @State private var beforePreset: CursorResponse?
+    @AppStorage("settings.pointerFineTuneExpanded") private var showFineTune = false
     private let inset: CGFloat = 12
     private let plotHeight: CGFloat = 170
     private var c: CursorResponse { curve.sanitized }
 
-    init(curve: Binding<CursorResponse>, telemetry: CursorTelemetry, profileID: UInt32, isActive: Bool, releaseExpanded: Bool = false) {
+    init(curve: Binding<CursorResponse>, telemetry: CursorTelemetry, profileID: UInt32, isActive: Bool) {
         _curve = curve
         self.telemetry = telemetry
         self.profileID = profileID
         self.isActive = isActive
-        _showRelease = State(initialValue: releaseExpanded)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Smooth response").font(.system(size: 12, weight: .semibold))
-                Spacer()
-                RotaMenuButton("Presets", kind: .field) {
-                    Button("Constant speed (no acceleration)") {
-                        var value = c
-                        value.fineGain = MotionProfile.normal.cursorSpeed
-                        value.fastGain = value.fineGain
-                        applyPreset(value)
-                    }
-                    Button("Balanced") { applyPreset(.balanced) }
-                    Button("Precision") {
-                        var value = CursorResponse.balanced
-                        value.fineGain = 0.10
-                        value.fastGain = 0.95
-                        value.transitionCenter = 2_200
-                        value.transitionWidth = 0.9
-                        applyPreset(value)
-                    }
-                    Button("Wide sweep") {
-                        var value = CursorResponse.balanced
-                        value.fineGain = 0.18
-                        value.fastGain = 1.8
-                        value.transitionCenter = 1_100
-                        applyPreset(value)
-                    }
-                    if let previous = beforePreset {
-                        Divider()
-                        Button("Undo preset") { curve = previous; beforePreset = nil }
-                    }
-                }
-            }
-            HStack {
-                Text("Sensitivity ↑ · √ scale").font(.caption2).foregroundStyle(.secondary)
-                Spacer()
-                Toggle("Live", isOn: $showLivePreview).toggleStyle(.rotaSwitch).controlSize(.mini)
-                    .font(.caption).help("Show one-finger Navigator cursor motion in the active layer. Two-finger scrolling and native Apple pointer motion are not plotted. Turning Live off does not change cursor response.")
-            }
+            TuningPresetBar(title: "Speed", value: Binding(get: { c }, set: { curve = $0 }), presets: CursorResponse.presets,
+                resetHelp: "Return to Medium, with default smoothing and no falloff") { _ in .balanced }
             responseGraph
             HStack {
-                Text("Fine · slow").foregroundStyle(.teal)
+                Text("Slow").foregroundStyle(.teal)
                 Spacer()
                 Text("Finger speed →").foregroundStyle(.secondary)
                 Spacer()
                 Text("Fast").foregroundStyle(.orange)
             }.font(.system(size: 10, weight: .medium))
-            Text(!showLivePreview ? "Live preview paused" : isActive ? "Move one finger on Navigator to see live motion" : "Activate this layer to see live motion")
-                .font(.system(size: 10)).foregroundStyle(.secondary).frame(height: 14)
-            Text("LOG-NORMAL · CONTINUOUS BLEND")
-                .font(.system(size: 9, weight: .medium)).tracking(0.8).foregroundStyle(.secondary)
-            parameter("Fine speed", value: endpoint(fast: false), fractionDigits: 1)
-                .help("Sensitivity for very slow movement. The curved 0–100 scale gives finer adjustment at low speeds. Fine cannot exceed Fast.")
-            parameter("Fast speed", value: endpoint(fast: true), fractionDigits: 1)
-                .help("Sensitivity approached at high speed. Uses the same low-speed precision scale as Fine. Fast cannot fall below Fine.")
-            Text("Precision scale · finer steps at low speeds")
-                .font(.caption2).foregroundStyle(.secondary)
+            HStack {
+                Text(!showLivePreview ? "Live preview paused" : isActive ? "Move one finger on Navigator to try it" : "Activate this layer to try it")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Toggle("Live", isOn: $showLivePreview).toggleStyle(.rotaSwitch).controlSize(.mini)
+                    .font(.caption).help("Show one-finger Navigator motion on the curve. Turning this off does not change the cursor.")
+            }
             if c.fineGain == 0 {
-                Label(c.fastGain == 0 ? "Cursor movement is disabled: both speeds are zero."
-                    : "Fine speed is zero. Slow movements may barely move the cursor. Raise Fine speed or lower the transition center.", systemImage: "exclamationmark.triangle")
+                Label(c.fastGain == 0 ? "The cursor will not move: both speeds are zero."
+                    : "Slow speed is zero, so slow movements may barely move the cursor.", systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
-            Divider()
-            parameter("Transition center", value: center)
-                .help("Where sensitivity is halfway between Fine and Fast. Higher retains fine control at higher finger speeds.")
-            Text("Halfway at \(Int(c.transitionCenter.rounded())) finger units/sec")
-                .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
-            parameter("Transition width", value: setting(\.transitionWidth,
+            RotaDisclosure("Fine-tune", isExpanded: $showFineTune) { fineTuning.padding(.top, 8) }
+        }
+        .frame(width: 290)
+    }
+
+    private var fineTuning: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            parameter("Slow speed", value: endpoint(fast: false), fractionDigits: 1)
+                .help("Cursor speed for very slow movement. Cannot exceed Fast speed.")
+            parameter("Fast speed", value: endpoint(fast: true), fractionDigits: 1)
+                .help("Cursor speed for quick movement. Cannot fall below Slow speed.")
+            parameter("Speeds up at", value: center)
+                .help("Halfway between Slow and Fast: \(Int(c.transitionCenter.rounded())) finger units per second. Higher keeps fine control for longer.")
+            parameter("Blend width", value: setting(\.transitionWidth,
                 minimum: CursorResponse.minimumWidth, maximum: CursorResponse.maximumWidth))
-                .help("Higher spreads the transition over a wider range of finger speeds, reducing a sudden middle-speed surge.")
-            Text("Center: earlier ↔ later. Width: focused ↔ gradual. The shaded band marks the middle 80% of the transition.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .help("Higher changes speed more gradually. The shaded band on the graph marks the middle 80% of the change.")
             parameter("Smoothing", value: setting(\.smoothing))
-            Text("Smoothing reduces moment-to-moment sensitivity changes. Higher feels softer but responds more slowly.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Divider()
+                .help("Higher feels softer but responds more slowly.")
             RotaDisclosure("Falloff after lift", isExpanded: $showRelease) {
                 VStack(alignment: .leading, spacing: 10) {
                     RotaSegmented("Falloff motion", selection: $fastRelease,
-                        options: [RotaOption("Fine", value: false), RotaOption("Fast", value: true)], fill: true)
+                        options: [RotaOption("Slow", value: false), RotaOption("Fast", value: true)], fill: true)
                     releaseGraph
                     HStack {
                         Text("Lift · 0 ms")
                         Spacer()
                         Text("Stop · 450 ms")
                     }.font(.caption2).foregroundStyle(.secondary)
-                    parameter("\(fastRelease ? "Fast" : "Fine") tail", value: setting(fastRelease ? \.fastRelease : \.fineRelease, maximum: CursorResponse.maximumRelease))
+                    parameter("\(fastRelease ? "Fast" : "Slow") tail", value: setting(fastRelease ? \.fastRelease : \.fineRelease, maximum: CursorResponse.maximumRelease))
                     parameter("Stop shape", value: setting(\.releaseShape))
-                    Text("Drag the end to set stop time; drag the middle to bend the decay. Tail 0 stops immediately. Higher shape brakes sooner. Dragging always stops on lift.")
+                    Text("Drag the end to set stop time and the middle to bend the curve. A tail of 0 stops at once.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }.padding(.top, 8)
-            }.font(.caption)
+            }
         }
-        .frame(width: 290)
-
     }
 
     private var responseGraph: some View {
@@ -153,7 +160,7 @@ struct MotionCurveEditor: View {
                 }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Log-normal cursor response. Adjust fine speed, fast speed, transition center and width below.")
+            .accessibilityLabel("Cursor speed curve. Pick a preset above or open Fine-tune below.")
         }.frame(height: plotHeight)
     }
 
@@ -262,10 +269,6 @@ struct MotionCurveEditor: View {
         })
     }
 
-    private func applyPreset(_ value: CursorResponse) {
-        beforePreset = c
-        curve = value
-    }
 }
 
 /// Only this subtree refreshes for telemetry. It performs no curve sampling,

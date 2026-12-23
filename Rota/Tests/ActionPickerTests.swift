@@ -33,6 +33,23 @@ import SwiftUI
         precondition(ActionPickerCatalog.search(items, query: "zzzz-no-match", category: .all).isEmpty)
         precondition(!ActionPickerCatalog.make(dictionary: [], layers: [], destinations: [], applications: [], allowPointer: false)
             .contains { $0.category == .pointer })
+        // Ranking: whole name, name prefix, word prefix, initials, inside a name, description.
+        func app(_ name: String) -> ExplorerApplication {
+            ExplorerApplication(bundleID: "test." + name.filter(\.isLetter), name: name, url: iconURL)
+        }
+        let ranked = ActionPickerCatalog.make(dictionary: [], layers: [], destinations: [],
+            applications: ["Bluenotes", "Google Chrome", "Notes", "Notes Backup", "Quick Notes", "Visual Studio Code"].map(app), allowPointer: false)
+        func titles(_ query: String) -> [String] { ActionPickerCatalog.search(ranked, query: query, category: .apps).map(\.title) }
+        precondition(titles("notes") == ["Open Notes", "Open Notes Backup", "Open Quick Notes", "Open Bluenotes"])
+        precondition(titles("open notes").first == "Open Notes")
+        precondition(titles("vsc").first == "Open Visual Studio Code" && titles("gchr") == ["Open Google Chrome"])
+        precondition(titles("NÓTES").first == "Open Notes")
+        // Typed addresses are actions; ordinary words are not.
+        let typed = ActionPickerCatalog.search(ranked, query: "https://example.com/a", category: .all)
+        precondition(typed.first?.action == .openURL("https://example.com/a"))
+        precondition(ActionPickerCatalog.search(ranked, query: "example.com", category: .all).last?.action == .openURL("https://example.com"))
+        precondition(ActionPickerCatalog.search(ranked, query: "example.com", category: .apps).isEmpty)
+        for text in ["mail", "3.5", "notes.", "two words.com", ""] { precondition(ActionPickerCatalog.website(text) == nil, text) }
         // Tile editors get a Built-in HUDs category holding every generated HUD exactly
         // once; the same HUDs then leave the HUD layers category so there is one way to assign.
         precondition(!items.contains { $0.builtIn != nil })
@@ -109,6 +126,17 @@ import SwiftUI
             panel.sendEvent(enter)
             RunLoop.main.run(until: Date().addingTimeInterval(0.2))
             precondition(chosen?.media == .volumeUp, "Arrow keys navigate search results and Enter confirms the selected action")
+            chosen = nil
+            // One click on a result picks it.
+            editor.selectAll(nil); editor.insertText("volume", replacementRange: editor.selectedRange())
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            let rowPoint = host.convert(NSPoint(x: 460, y: host.isFlipped ? 215 : host.bounds.height - 215), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                panel.sendEvent(NSEvent.mouseEvent(with: type, location: rowPoint, modifierFlags: [], timestamp: 0,
+                    windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!)
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            precondition(chosen?.media == .volumeDown, "Clicking a result must use it at once")
             chosen = nil
             let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                 windowNumber: panel.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!

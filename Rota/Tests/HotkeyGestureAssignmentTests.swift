@@ -64,6 +64,10 @@ import SwiftUI
         precondition(elements(sheet).contains {
             ($0.accessibilityLabel?() ?? "").contains("Action: Lock Screen")
         }, "The clicked action must remain preselected")
+        // An empty trigger listens at once, without a click on the recorder.
+        wait("The empty trigger must start recording") {
+            descendants(sheet).compactMap { $0 as? RecordingButton }.first?.recording == true
+        }
         precondition(button("Cancel", in: sheet).accessibilityPerformPress?() == true)
         wait("Cancel did not dismiss the draft") { panel.sheets.isEmpty }
         let afterCancel = try encoder.encode(store.settings)
@@ -97,6 +101,43 @@ import SwiftUI
         let bareLetter = ActionBinding(trigger: BindingTrigger(keyboard: RecordedShortcut(keyCode: 0, modifiers: 0, keyLabel: "A")),
             action: .command(.lockScreen))
         precondition(![bareLetter].isValidBindings(global: true), "Global keyboard validation must remain unchanged")
+        // A taken trigger names its owner and can be replaced in the same sheet.
+        let mine = ActionBinding(trigger: BindingTrigger(keyboard: key), action: .media(.mute))
+        var saved: ActionBinding?, removed: UUID?
+        func editor(_ binding: ActionBinding, existing: [ActionBinding], owners: [String: ReservedHotkeyOwner] = [:],
+                    replace: Bool = false) -> BindingEditor {
+            BindingEditor(binding: binding, existing: existing, global: true, reservedKeys: owners.isEmpty ? [] : [key],
+                reservedOwners: owners, onReplace: replace ? { saved = $0; removed = $1.id } : nil,
+                onSave: { saved = $0 }, onCancel: {})
+        }
+        func save(_ view: BindingEditor) -> Bool {
+            saved = nil; removed = nil
+            let host = NSHostingView(rootView: view)
+            let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 570, height: 260), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false; window.contentView = host; window.makeKeyAndOrderFront(nil)
+            defer { window.orderOut(nil); window.close() }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            if CommandLine.arguments.count > 1, let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                try? bitmap.representation(using: .png, properties: [:])?.write(to:
+                    URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("binding-conflict.png"))
+            }
+            _ = elements(host).first { $0.accessibilityIdentifier?() == "binding-save" }?.accessibilityPerformPress?()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            return saved != nil
+        }
+        precondition(editor(mine, existing: []).conflictMessage == nil)
+        let taken = editor(mine, existing: [keyboardBinding])
+        precondition(taken.conflictMessage?.contains("Lock Screen") == true)
+        precondition(save(taken) && saved?.id == keyboardBinding.id && saved?.action == mine.action,
+            "A new assignment takes over the owner's record, so no host keeps both")
+        var other = mine; other.trigger = BindingTrigger(gesture: .twoFingerLeft)
+        precondition(!save(editor(mine, existing: [keyboardBinding, other])), "Without a way to remove the owner, moving stays blocked")
+        precondition(save(editor(mine, existing: [keyboardBinding, other], replace: true)) && saved == mine && removed == keyboardBinding.id)
+        for allowed in [false, true] {
+            let reserved = editor(mine, existing: [], owners: [key.identity: ReservedHotkeyOwner(action: "Single click", canReplace: allowed)])
+            precondition(reserved.conflictMessage?.contains("Single click") == true && save(reserved) == allowed)
+        }
         print("Hotkey gesture assignment passed: real inline sheet, preselected action, nonmutating cancel, all \(AppGestureTrigger.allCases.count) gesture variants, mutually exclusive keyboard/gesture triggers, JSON roundtrip, duplicate/reserved/global validation and gesture routing. No live input or actions executed.")
     }
 }

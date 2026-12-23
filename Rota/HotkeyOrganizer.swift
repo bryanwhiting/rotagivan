@@ -31,7 +31,44 @@ struct HotkeyAudit {
         let kind: Kind
         let title: String
         let detail: String
+        /// The assignments that compete, so the list can offer to unassign one.
+        var assignmentIDs: [String] = []
     }
+
+    /// The global binding a row shows, when that is what it shows.
+    static func globalBindingID(_ assignmentID: String) -> UUID? {
+        let prefix = "Global bindings.binding."
+        return assignmentID.hasPrefix(prefix) ? UUID(uuidString: String(assignmentID.dropFirst(prefix.count))) : nil
+    }
+    /// What owns a global hotkey that can be given up without losing the action.
+    private enum HotkeyOwner {
+        case binding(UUID), macro(String), hudLayer(UUID), activation(UInt32)
+        init?(_ id: String) {
+            func rest(_ prefix: String) -> String? { id.hasPrefix(prefix) ? String(id.dropFirst(prefix.count)) : nil }
+            if let id = HotkeyAudit.globalBindingID(id) { self = .binding(id) }
+            else if let id = rest("dictionary.hotkey.") { self = .macro(id) }
+            else if let id = rest("hud.launch.").flatMap(UUID.init(uuidString:)) { self = .hudLayer(id) }
+            else if let id = rest("activation.").flatMap(UInt32.init) { self = .activation(id) }
+            else { return nil }
+        }
+    }
+    static func canUnassign(_ assignmentID: String) -> Bool { HotkeyOwner(assignmentID) != nil }
+    /// Frees the hotkey and keeps the macro, HUD layer or profile layer it ran.
+    /// Layer activation keys live outside settings, so `disableActivation` clears those.
+    static func unassign(_ assignmentID: String, settings: inout StoredSettings, disableActivation: (UInt32) -> Void) {
+        switch HotkeyOwner(assignmentID) {
+        case .binding(let id): settings.actionBindings?.removeAll { $0.id == id }
+        case .macro(let id):
+            guard let index = settings.hotkeyDictionary?.firstIndex(where: { $0.id == id }) else { return }
+            settings.hotkeyDictionary?[index].activationShortcut = nil
+        case .hudLayer(let id):
+            guard let index = settings.appExplorer?.holdLayers?.firstIndex(where: { $0.id == id }) else { return }
+            settings.appExplorer?.holdLayers?[index].launchShortcut = nil
+        case .activation(let id): disableActivation(id)
+        case nil: return
+        }
+    }
+
     var assignments: [Assignment] = []
     var findings: [Finding] = []
     init() {}
@@ -266,7 +303,7 @@ struct HotkeyAudit {
         for (trigger, rows) in Dictionary(grouping: gestureInputs, by: { $0.gesture!.rawValue }) {
             for (scope, scoped) in Dictionary(grouping: rows, by: { $0.inputScope! }) where scoped.count > 1 {
                 findings.append(Finding(id: "gesture.\(scope).\(trigger)", kind: .conflict,
-                    title: scoped[0].trigger, detail: "Multiple actions in \(scope.isEmpty ? "Global bindings" : scope): " + scoped.map(\.action).joined(separator: ", ")))
+                    title: scoped[0].trigger, detail: "Multiple actions in \(scope.isEmpty ? "Global bindings" : scope): " + scoped.map(\.action).joined(separator: ", "), assignmentIDs: scoped.map(\.id)))
             }
         }
         for (identity, rows) in Dictionary(grouping: keyed, by: { $0.shortcut!.identity }).sorted(by: { $0.key < $1.key }) {
@@ -279,16 +316,16 @@ struct HotkeyAudit {
             } }
             if !competing.isEmpty {
                 findings.append(Finding(id: "conflict." + identity, kind: .conflict, title: title,
-                    detail: "Competing global hotkeys: " + competing.map(\.trigger).joined(separator: ", ") + ". These cannot all register together in the same app."))
+                    detail: "Only one of these can use it: " + competing.map(\.action).joined(separator: ", ") + ".", assignmentIDs: competing.map(\.id)))
             }
             let localGroups = Dictionary(grouping: inputs.filter { $0.inputScope != "" }, by: { $0.inputScope! })
             for (scope, local) in localGroups.sorted(by: { $0.key < $1.key }) where local.count > 1 || !globals.isEmpty {
                 findings.append(Finding(id: "local.\(scope).\(identity)", kind: .caution, title: title + " · " + scope,
-                    detail: "Overlapping HUD controls: " + (globals + local).map(\.trigger).joined(separator: ", ") + ". Check precedence while this HUD layer is open."))
+                    detail: "Overlapping HUD controls: " + (globals + local).map(\.action).joined(separator: ", ") + ". Check precedence while this HUD layer is open."))
             }
             if !globals.isEmpty && !outputs.isEmpty {
                 findings.append(Finding(id: "interception." + identity, kind: .caution, title: title,
-                    detail: "This action sends a combination also used by a Rota global hotkey (" + globals.map(\.trigger).joined(separator: ", ") + "). It may be intercepted instead of reaching the intended app."))
+                    detail: "This action sends a combination also used by a Rota global hotkey (" + globals.map(\.action).joined(separator: ", ") + "). It may be intercepted instead of reaching the intended app."))
             }
             if outputs.count > 1 {
                 findings.append(Finding(id: "reuse." + identity, kind: .reuse, title: title,

@@ -11,14 +11,13 @@ struct ExplorerDestinationPicker: View {
     @State private var loading = true
     @State private var selectedID: String?
     @State private var error: String?
-    @FocusState private var searchFocused: Bool
 
     // Fixtures can override discovery; production shares the off-main application index.
     var loadApplications: (@Sendable () -> [ExplorerApplication])? = nil
     @ObservedObject var applicationIndex = VoiceApplicationIndex.shared
     private var results: [ExplorerApplication] {
-        Array(ExplorerApplicationCatalog.search(query,
-            in: loadApplications == nil ? applicationIndex.applications : applications).prefix(100))
+        ExplorerApplicationCatalog.search(query,
+            in: loadApplications == nil ? applicationIndex.applications : applications, limit: 100)
     }
     private var webURL: URL? { AppExplorerFavorite.webURL(query.trimmingCharacters(in: .whitespacesAndNewlines)) }
     private var selectedApp: ExplorerApplication? { results.first { $0.id == selectedID } }
@@ -26,9 +25,9 @@ struct ExplorerDestinationPicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label("\(direction.title) · Choose app or URL", systemImage: "magnifyingglass").font(.headline)
-            TextField("Search apps or paste https://…", text: $query)
-                .textFieldStyle(.roundedBorder).focused($searchFocused).onSubmit { save() }
-                .accessibilityIdentifier("explorer-destination-search")
+            ActionPickerSearchField(query: $query, prompt: "Search apps or paste https://…",
+                identifier: "explorer-destination-search", bezeled: true,
+                move: moveSelection, confirm: save, cancel: onCancel).frame(height: 24)
             Text("Searches /Applications, ~/Applications (including Chrome apps), and macOS apps. Try “gchr” for Google Chrome.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let webURL {
@@ -78,7 +77,6 @@ struct ExplorerDestinationPicker: View {
         }.padding(22).frame(width: 540)
             .background(Color(nsColor: .windowBackgroundColor))
             .task {
-                searchFocused = true
                 if let loader = loadApplications {
                     let loaded = await Task.detached(priority: .userInitiated) { loader() }.value
                     guard !Task.isCancelled else { return }
@@ -91,12 +89,13 @@ struct ExplorerDestinationPicker: View {
                 selectedID = results.first?.id
             }
             .onChange(of: query) { _, _ in selectedID = results.first?.id; error = nil }
-            .onMoveCommand { command in
-                guard searchFocused, webURL == nil, !results.isEmpty else { return }
-                let current = results.firstIndex { $0.id == selectedID } ?? 0
-                if command == .down { selectedID = results[min(current + 1, results.count - 1)].id }
-                if command == .up { selectedID = results[max(current - 1, 0)].id }
-            }
+    }
+
+    private func moveSelection(_ delta: Int) {
+        let results = results
+        guard webURL == nil, !results.isEmpty else { return }
+        let current = results.firstIndex { $0.id == selectedID } ?? 0
+        selectedID = results[max(0, min(current + delta, results.count - 1))].id
     }
 
     private func save() {

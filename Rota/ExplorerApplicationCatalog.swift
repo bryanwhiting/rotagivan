@@ -243,6 +243,71 @@ enum ExplorerApplicationCatalog {
     }
 }
 
+/// One ranking for every action list: the picker and the Actions table.
+/// Best first: whole name, name prefix, word prefixes, initials, inside the
+/// name, then the description. Entries of equal rank keep their given order.
+enum ActionSearch {
+    struct Text {
+        fileprivate let names: [String]
+        fileprivate let nameWords: String
+        fileprivate let allWords: String
+        fileprivate let name: String
+        fileprivate let all: String
+        fileprivate let initials: String
+
+        /// `aliases` are other complete names, such as "Slack" for "Open Slack".
+        init(name: String, aliases: [String] = [], detail: String) {
+            let full = ActionSearch.fold(name), rest = ActionSearch.fold(detail)
+            names = [full] + aliases.map(ActionSearch.fold)
+            self.name = full
+            all = full + " " + rest
+            nameWords = ActionSearch.words(full)
+            allWords = nameWords + ActionSearch.words(rest)
+            initials = String((aliases.isEmpty ? nameWords : ActionSearch.words(names[1])).split(separator: " ").compactMap(\.first))
+        }
+    }
+
+    fileprivate static func fold(_ value: String) -> String {
+        value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    }
+    /// Every word preceded by a space, so " lo" finds a word starting with "lo".
+    private static func words(_ folded: String) -> String {
+        " " + String(folded.map { $0.isLetter || $0.isNumber ? $0 : " " })
+    }
+
+    private static func rank(_ text: Text, query: String, tokens: [String], starts: [String]) -> Int? {
+        if text.names.contains(query) { return 0 }
+        if text.names.contains(where: { $0.hasPrefix(query) }) { return 1 }
+        if starts.allSatisfy({ text.nameWords.contains($0) }) { return 2 }
+        if tokens.count == 1, query.count > 1, text.initials.hasPrefix(query) { return 3 }
+        if tokens.allSatisfy({ text.name.contains($0) }) { return 4 }
+        if starts.allSatisfy({ text.allWords.contains($0) }) { return 5 }
+        return tokens.allSatisfy { text.all.contains($0) } ? 6 : nil
+    }
+
+    /// Letters in order from the start of a word: "gchr" finds Google Chrome.
+    private static func abbreviates(_ query: String, _ text: Text) -> Bool {
+        var remaining = query.dropFirst()
+        guard let first = query.first, let start = text.nameWords.range(of: " " + String(first)) else { return false }
+        for character in text.nameWords[start.upperBound...] where character == remaining.first { remaining.removeFirst() }
+        return remaining.isEmpty
+    }
+
+    static func ranked<Value>(_ values: [Value], query: String, text: (Value) -> Text) -> [Value] {
+        let tokens = fold(query).split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !tokens.isEmpty else { return values }
+        let joined = tokens.joined(separator: " "), starts = tokens.map { " " + $0 }
+        var ranks = [[Value]](repeating: [], count: 7)
+        for value in values {
+            if let rank = rank(text(value), query: joined, tokens: tokens, starts: starts) { ranks[rank].append(value) }
+        }
+        let matches = ranks.flatMap { $0 }
+        // Loose matching is a last resort, so it never adds noise to real matches.
+        guard matches.isEmpty, tokens.count == 1, joined.count > 2 else { return matches }
+        return values.filter { abbreviates(joined, text($0)) }
+    }
+}
+
 struct ExplorerFolder: Identifiable, Hashable, Sendable {
     let name: String
     let url: URL

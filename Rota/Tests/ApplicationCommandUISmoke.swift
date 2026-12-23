@@ -184,7 +184,7 @@ import SwiftUI
             preconditionFailure("Add application command entry is missing from Actions")
         }
         precondition(menu.items[commandIndex].isEnabled)
-        precondition(menu.items.contains { $0.title == "Add application hotkey…" },
+        precondition(menu.items.contains { $0.title == "Assign hotkey or gesture…" },
             "Launch hotkeys must remain distinct from scoped application commands")
         menu.performActionForItem(at: commandIndex)
         settle()

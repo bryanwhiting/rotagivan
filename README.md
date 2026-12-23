@@ -383,10 +383,11 @@ available as separate views, including gesture assignment details.
 HUD assignments, tile editors and gesture controls use one searchable action
 modal. Browse shortcuts, macros, installed apps, Mac/window commands, media,
 HUD layers and pointer actions. Each result includes a description. Search
-supports multiple words and descriptions; use up/down to select, Enter or
-**Use action** to confirm, and Escape to cancel. Browsing never executes an
-action or changes the assignment. Record a keystroke or enter a website in the
-same picker, or use the native file browser for apps outside scanned folders.
+supports multiple words, initials and descriptions, and lists the best match
+first. Click a result or press Enter to use it; up/down selects and Escape
+cancels. Type a web address to open that site. Browsing never executes an
+action. Record a keystroke or name a website in the same picker, or use the
+native file browser for apps outside scanned folders.
 Tile-specific grouping, deep swipes and app-window options remain in the tile
 editor instead of being mixed into the action catalog.
 
@@ -935,7 +936,7 @@ calibration overrides timing, not actions, and is included in YAML and sync.
 
 Open **Keybindings and Macros** in the settings sidebar:
 
-- **Saved actions** name app launchers, keystrokes and ordered macros. Use **Add action > Add application hotkey...** for a Raycast-style app launcher, or record **Run from anywhere** while editing any saved action. Choose the same action from an action editor in a tap/swipe or HUD tile. Editing it updates every assignment. Global triggers, app bundle IDs and sequences are scoped to the top-level profile and included in YAML, profile copies and sync. No sample bindings are preloaded.
+- **Saved actions** name app launchers, keystrokes and ordered macros. Use **Add action > Assign hotkey or gesture...** and choose an app for a Raycast-style app launcher, or record **Run from anywhere** while editing any saved action. Choose the same action from an action editor in a tap/swipe or HUD tile. Editing it updates every assignment. Global triggers, app bundle IDs and sequences are scoped to the top-level profile and included in YAML, profile copies and sync. No sample bindings are preloaded.
 - Search accepts typed text, an exactly recorded keyboard combination, or a selected tap/gesture. Tap and gesture assignments appear beside saved actions and in **All assignments**. **Keyboard** renders the physical layout, highlights assigned keys and shows every use of a selected key.
 - **Conflicts & overrides** audits the selected layer/device, its app-specific
   rules, global activation/click/drag/HUD hotkeys, and nested HUD groups. It

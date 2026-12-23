@@ -41,7 +41,8 @@ private final class StationaryPoster: GestureEventPosting {
         curve.fineRelease = 0.1; curve.fastRelease = 0.1
         motion.cursorResponse = curve
         store.updateMotion(motion, for: 1)
-        engine = GestureEngine(store: store, poster: poster, clock: { [unowned self] in self.now })
+        engine = GestureEngine(store: store, poster: poster, clock: { [unowned self] in self.now },
+            nativeDoubleClickInterval: { 0 }) // Exercise deferred taps, not the native click stream.
     }
     func change(_ body: (inout ProfileGestures) -> Void) {
         var taps = store.settings.gestures(for: 1)

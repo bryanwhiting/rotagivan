@@ -2,6 +2,10 @@ import Foundation
 
 /// A quick two-finger gesture reserves only a configured direction before
 /// emitting scroll. Unassigned directions and slow starts still scroll normally.
+///
+/// The direction is judged once travel leaves the tap radius, not at the first
+/// few units: no scroll is emitted inside that radius anyway, so waiting costs
+/// nothing and landing roll no longer decides between swipe and scroll.
 struct TwoFingerNavigationRecognizer {
     struct Result {
         var consumed = false
@@ -16,9 +20,18 @@ struct TwoFingerNavigationRecognizer {
     private var endingDirection: SwipeDirection?
     private var captured: DoubleTapSwipeSettings?
     private var profile: UInt32 = 0
+    private var leansToAssigned = false
     private(set) var travel = 0.0
 
-    mutating func update(_ report: TrackpadReport, settings: DoubleTapSwipeSettings?, profileID: UInt32, at now: Date) -> Result {
+    private enum Heading { case assigned, unassigned, unclear }
+    private func heading(dx: Double, dy: Double) -> Heading {
+        let horizontal = abs(dx) > abs(dy) * 1.8
+        guard horizontal || abs(dy) > abs(dx) * 1.8 else { return .unclear }
+        return captured?.action(for: SwipeDirection.dominantAxis(dx: dx, dy: dy)) == TapAction.none ? .unassigned : .assigned
+    }
+
+    mutating func update(_ report: TrackpadReport, settings: DoubleTapSwipeSettings?, profileID: UInt32,
+                         scrollSlop: Double = 30, at now: Date) -> Result {
         let touching = report.contacts.filter(\.touching)
         if phase == .scrolling {
             if touching.isEmpty { phase = .idle }
@@ -34,7 +47,7 @@ struct TwoFingerNavigationRecognizer {
             guard Set(touching.map(\.id)).count == 2 else { phase = .drain; return Result(consumed:true) }
             captured = settings; profile = profileID
             origins = Dictionary(uniqueKeysWithValues: touching.map { ($0.id, CGPoint(x:$0.x,y:$0.y)) })
-            last = origins; start = now; travel = 0; phase = .candidate
+            last = origins; start = now; travel = 0; leansToAssigned = false; phase = .candidate
         }
         guard settings == captured, profileID == profile, !report.buttonDown,
               touching.count <= 2, touching.allSatisfy(\.confident),
@@ -84,18 +97,28 @@ struct TwoFingerNavigationRecognizer {
         let dy = touching.reduce(0.0) { $0 + $1.y - origins[$1.id]!.y } / 2
         travel = max(travel, hypot(dx,dy))
         let elapsed = now.timeIntervalSince(start)
+        let distance = hypot(dx, dy)
+        if phase == .candidate && elapsed > 0.18 && leansToAssigned { phase = .swiping }
         if elapsed > (phase == .candidate ? 0.18 : 0.35) {
             phase = .scrolling
             return Result()
         }
-        if phase == .candidate && hypot(dx, dy) >= 12 {
-            let horizontal = abs(dx) > abs(dy) * 1.8
-            let vertical = abs(dy) > abs(dx) * 1.8
-            guard horizontal || vertical else { phase = .scrolling; return Result() }
-            let direction: SwipeDirection = horizontal ? (dx < 0 ? .left : .right) : (dy < 0 ? .up : .down)
-            guard captured?.action(for: direction) != TapAction.none else { phase = .scrolling; return Result() }
-            phase = .swiping
+        let direction = heading(dx: dx, dy: dy)
+        let slop = min(40, max(12, scrollSlop))
+        if distance > slop {
+            // A reserved touch that turns into a clearly unassigned direction is
+            // a scroll; hand it over now instead of when the swipe time runs out.
+            // A diagonal that leans towards an assigned side gets a little more
+            // travel first, since landing roll fades as the swipe goes on.
+            let leaning = SwipeDirection.dominantAxis(dx: dx, dy: dy)
+            let undecided = direction == .unclear && distance <= slop * 2 && captured?.action(for: leaning) != TapAction.none
+            if direction == .unassigned || (phase == .candidate && direction == .unclear && !undecided) {
+                phase = .scrolling
+                return Result()
+            }
+            if direction == .assigned { phase = .swiping }
         }
+        leansToAssigned = distance >= 12 && direction == .assigned
         return Result(consumed: true)
     }
 }
@@ -126,15 +149,22 @@ struct DoubleTapSwipeRecognizer {
     private var maximumMovement = 0.0
     private var pairRecognizer = TwoFingerTapSwipeRecognizer()
     private var fingerCount = 1
+    private var tapCountsFromLanding = false
+    private var settings = DoubleTapSwipeSettings()
 
+    /// With `tapCountsFromLanding`, a follow-up tap that lands inside the window
+    /// is reported even if it lifts after it. The engine then decides what it is.
     mutating func arm(at now: Date, settings: DoubleTapSwipeSettings,
                       tripleTapDuration: Double? = nil, tripleTapRadius: Double = 0,
                       tripleTapInterval: Double = 0.3, fingerCount: Int = 1,
-                      maximumDuration: Double = 0.7) {
+                      maximumDuration: Double = 0.7, tapCountsFromLanding: Bool = false) {
         self.fingerCount = fingerCount
+        self.tapCountsFromLanding = tapCountsFromLanding
+        self.settings = settings
         if fingerCount == 2 {
             pairRecognizer.arm(at: now, settings: settings, tapDuration: tripleTapDuration,
-                tapRadius: tripleTapRadius, tapInterval: tripleTapInterval, maximumDuration: maximumDuration)
+                tapRadius: tripleTapRadius, tapInterval: tripleTapInterval, maximumDuration: maximumDuration,
+                tapCountsFromLanding: tapCountsFromLanding)
             return
         }
         swipeDeadline = now.addingTimeInterval(settings.resolvedWindow)
@@ -169,8 +199,10 @@ struct DoubleTapSwipeRecognizer {
             }
             if contacts.isEmpty { return Result() }
             guard contacts.count == 1, let finger = contacts.first else {
+                // Two fingers are a new gesture (usually a scroll). The double
+                // tap before it is complete, so it still runs.
                 phase = .idle
-                return Result(completion: .cancelled)
+                return Result(completion: .fallback)
             }
             let point = CGPoint(x: finger.x, y: finger.y)
             swipeAllowed = now <= swipeDeadline
@@ -185,7 +217,7 @@ struct DoubleTapSwipeRecognizer {
             if contacts.isEmpty {
                 phase = .idle
                 let dx = last.x - origin.x, dy = last.y - origin.y
-                if let tripleDuration, now <= tripleDeadline,
+                if let tripleDuration, tapCountsFromLanding || now <= tripleDeadline,
                    now.timeIntervalSince(started) <= tripleDuration,
                    maximumMovement <= tripleRadius, maximumMovement < distance {
                     return Result(consumed: true, completion: .tap)
@@ -193,7 +225,7 @@ struct DoubleTapSwipeRecognizer {
                 guard swipeAllowed, hypot(dx, dy) >= distance else {
                     return Result(consumed: true, completion: .fallback)
                 }
-                guard let direction = SwipeDirection.classify(dx: dx, dy: dy) else {
+                guard let direction = SwipeDirection.classify(dx: dx, dy: dy, assigned: settings) else {
                     return Result(consumed: true, completion: .cancelled)
                 }
                 return Result(consumed: true, completion: .swipe(direction))
@@ -241,14 +273,16 @@ struct TwoFingerTapSwipeRecognizer {
     private var travel = 0.0
     private var completion: Completion?
     private var onlyStartWithPair = false
+    private var tapCountsFromLanding = false
 
     mutating func arm(at now: Date, settings: DoubleTapSwipeSettings, tapDuration: Double?,
                       tapRadius: Double, tapInterval: Double, maximumDuration: Double,
-                      onlyStartWithPair: Bool = false) {
+                      onlyStartWithPair: Bool = false, tapCountsFromLanding: Bool = false) {
         self = Self()
         self.settings = settings; self.tapDuration = tapDuration; self.tapRadius = tapRadius
         self.maximumDuration = maximumDuration
         self.onlyStartWithPair = onlyStartWithPair
+        self.tapCountsFromLanding = tapCountsFromLanding
         swipeDeadline = now.addingTimeInterval(settings.resolvedWindow)
         tapDeadline = tapDuration == nil ? .distantPast : now.addingTimeInterval(tapInterval)
         deadline = max(swipeDeadline, tapDeadline)
@@ -284,6 +318,14 @@ struct TwoFingerTapSwipeRecognizer {
             started = now; first = contacts.first; phase = .joining
         }
         if phase == .joining {
+            // One finger that stays alone, moves off or lifts is not a pair. Run
+            // the completed tap and give the finger back to the cursor.
+            if let first, contacts.count < 2, contacts.allSatisfy({ $0.id == first.id }),
+               contacts.isEmpty || now.timeIntervalSince(started) > 0.06 ||
+                hypot(contacts[0].x - first.x, contacts[0].y - first.y) >= 40 {
+                phase = .idle
+                return Result(completion: .fallback)
+            }
             guard now.timeIntervalSince(started) <= 0.06, !contacts.isEmpty,
                   let first, contacts.contains(where: { $0.id == first.id && hypot($0.x - first.x, $0.y - first.y) < 40 }) else {
                 return reject(contacts)
@@ -313,7 +355,7 @@ struct TwoFingerTapSwipeRecognizer {
         let dx = last.reduce(0.0) { $0 + $1.value.x - origins[$1.key]!.x } / 2
         let dy = last.reduce(0.0) { $0 + $1.value.y - origins[$1.key]!.y } / 2
         let distance = hypot(dx, dy)
-        if let tapDuration, now <= tapDeadline, now.timeIntervalSince(started) <= tapDuration,
+        if let tapDuration, tapCountsFromLanding || now <= tapDeadline, now.timeIntervalSince(started) <= tapDuration,
            travel <= tapRadius, travel < settings.resolvedDistance {
             completion = .tap
         } else if started <= swipeDeadline, now.timeIntervalSince(started) <= maximumDuration,
@@ -321,7 +363,7 @@ struct TwoFingerTapSwipeRecognizer {
                   last.allSatisfy({ id, point in
                       let x = point.x - origins[id]!.x, y = point.y - origins[id]!.y
                       return (x * dx + y * dy) / max(distance, 1) >= settings.resolvedDistance / 3
-                  }), let direction = SwipeDirection.classify(dx: dx, dy: dy) {
+                  }), let direction = SwipeDirection.classify(dx: dx, dy: dy, assigned: settings) {
             completion = .swipe(direction)
         } else { completion = .fallback }
         if contacts.isEmpty { phase = .idle; return Result(consumed: true, completion: completion) }

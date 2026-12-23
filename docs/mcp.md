@@ -1,6 +1,6 @@
 # Local agents (MCP)
 
-Rota can act as a local [Model Context Protocol](https://modelcontextprotocol.io) server so an AI agent running on this Mac (Claude Code, Claude Desktop, or any MCP client) can read and edit a bounded set of settings: website bookmarks, HUD tiles, voice keywords, and read-only lists of actions and macros.
+Rota can act as a local [Model Context Protocol](https://modelcontextprotocol.io) server so an AI agent running on this Mac (Claude Code, Claude Desktop, or any MCP client) can customize nearly all of Rota: HUD layers and tiles, macros, hotkeys, taps and swipes, bookmarks, voice keywords, profiles, and the general, cursor, scroll and gesture settings.
 
 It is **off by default** and **device-only**. Nothing about it syncs.
 
@@ -46,9 +46,28 @@ Both snippets are available with a Copy button in the Agents (MCP) card. `tools/
 | `list_actions` | no | Actions from the Actions list with ids, groups, details and keyword sets; filter by `query`, `group`, page with `limit`/`offset`. |
 | `set_action_keywords` | yes | Replace the voice keyword sets of one action (`keyword_sets`: up to 20 sets of up to 12 phrases). An empty list clears them. |
 | `list_huds` | no | Main HUD and each layer: id, name, map position, slot directions and tiles. |
-| `set_hud_tile` | yes | Put one destination in a slot: exactly one of `action_id`, `url` or `app_bundle_id`. Replacing a group needs `replace_group: true`. |
+| `set_hud_tile` | yes | Put a destination or an empty `group` in a slot. `topLeft/up` reaches inside a group. Replacing a group needs `replace_group: true`. |
 | `clear_hud_tile` | yes | Empty one slot. Removing a group needs `remove_group: true`. |
-| `list_macros` | no | Macro ids, names, step summaries and activation hotkeys. |
+| `move_hud_tile` | yes | Move a tile; an occupied target slot swaps. |
+| `create_hud` | yes | Add a HUD layer: empty, from a template or built-in. |
+| `update_hud` | yes | Rename, reposition (`swap: true` trades places), resize, or limit a HUD to named computers. |
+| `delete_hud` | yes | Needs `confirm: true`. Lists the hotkeys, gestures and tiles that stop working. |
+| `list_macros` | no | Macros with their steps, delay, scope and hotkey. |
+| `create_macro`, `update_macro` | yes | Steps are `keys`, `open_app` or `text`, up to 32. |
+| `delete_macro` | yes | Needs `confirm: true`. Lists what stops working. |
+| `list_hotkeys` | no | Global hotkeys and those active while a HUD is open. |
+| `set_hotkey`, `remove_hotkey` | yes | Global, or inside one HUD with `in_hud`. Taking a used key needs `replace: true`. |
+| `list_gestures` | no | Taps and swipes by default, per app and per HUD. |
+| `set_gesture`, `clear_gesture` | yes | Everywhere, or with `in_app` or `in_hud`. Changing an assigned gesture needs `replace: true`. |
+| `get_settings` | no | General, HUD, cursor, scroll, dragging and gesture settings. |
+| `update_settings` | yes | Change any of them. `tools/list` gives each range. |
+| `list_profiles` | no | Profiles, and which is active. |
+| `create_profile`, `switch_profile` | yes | A new profile copies the current one or starts from defaults, and becomes active. |
+| `batch_edit` | yes | Up to 100 edits, applied all together or not at all. `dry_run: true` checks them and changes nothing. |
+
+A destination is exactly one of `action_id`, `url`, `app_bundle_id`, `macro`, `open_hud` or `send_keys`. Keys are written like `cmd+shift+k`.
+
+Batch edits run in order, so a later edit can use a HUD or macro created by an earlier one. If any fail, the error lists every failure by position. Profile tools can't be part of a batch.
 
 Generated built-in HUDs (Chrome tabs, recent apps, Slack channels, window manager and so on) are listed but not editable.
 
@@ -56,7 +75,7 @@ Generated built-in HUDs (Chrome tabs, recent apps, Slack channels, window manage
 
 - Run actions, macros, shortcuts or send keystrokes.
 - Read or change API keys, sync credentials, the vault, or sync state.
-- Change anything other than the settings listed above.
+- Change anything other than the settings listed above. Click, drag and pointer-layer keys, application commands, launch at login, Chrome history access, and renaming or deleting profiles stay in the app.
 - Reach the app from another user account or over the network.
 
 Requests and responses are capped at 1 MB and 8 MB, sockets time out after 10–15 seconds, and the helper exits cleanly when its client closes stdin.

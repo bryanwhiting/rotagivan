@@ -16,7 +16,7 @@ enum OpenAIRealtimeCredential {
     static func load() async throws -> String {
         try await CredentialWorker.shared.run {
             do { return try SyncSecrets.value("OPENAI_ROTA_KEY") }
-            catch { throw VoiceError.message("Add your OpenAI API key under Sync & backup → API keys, or OPENAI_ROTA_KEY to ~/.env.") }
+            catch { throw VoiceError.message("No OpenAI API key. Add it in Settings → Sync & backup, or OPENAI_ROTA_KEY to ~/.env.") }
         }
     }
 }
@@ -41,6 +41,12 @@ struct RealtimeTranscriptAccumulator {
         if type == "session.updated" { return .ready }
         if type == "error" || type == "conversation.item.input_audio_transcription.failed" {
             // Provider messages can contain echoed requests; do not display/log them.
+            // The fixed error codes are safe to act on.
+            switch (object["error"] as? [String: Any])?["code"] as? String {
+            case "invalid_api_key": return .failure(OpenAIRealtimeTransport.failure(URLError(.userAuthenticationRequired), status: 401))
+            case "insufficient_quota": return .failure(OpenAIRealtimeTransport.failure(URLError(.badServerResponse), status: 402))
+            default: break
+            }
             return .failure("OpenAI voice request failed. Check the key, model access, and connection; retry explicitly.")
         }
         guard let item = object["item_id"] as? String else { return nil }
@@ -88,6 +94,11 @@ struct RealtimeTranscriptAccumulator {
     private var generation = UUID()
     private var closed = false
     init(key: String) { self.key = key }
+    /// `status` is the HTTP answer to the WebSocket upgrade, when there was one.
+    nonisolated static func failure(_ error: Error, status: Int?) -> String {
+        if let status, status >= 400 { return VoiceError.httpStatus(status, provider: "OpenAI").errorDescription! }
+        return VoiceError.describe(error, fallback: "OpenAI disconnected. Audio stopped; retry.")
+    }
     private func send(_ object: [String: Any]) async throws {
         guard !closed, let socket else { throw CancellationError() }
         let data = try JSONSerialization.data(withJSONObject: object)
@@ -121,10 +132,13 @@ struct RealtimeTranscriptAccumulator {
                 }
             } catch {
                 guard let self, token == self.generation, !self.closed, !Task.isCancelled else { return }
-                onEvent(.failure("OpenAI disconnected or rejected authentication. Audio stopped; retry explicitly."))
+                onEvent(.failure(Self.failure(error, status: (socket.response as? HTTPURLResponse)?.statusCode)))
             }
         }
-        do { try await send(Self.sessionUpdate) } catch { close(); throw error }
+        do { try await send(Self.sessionUpdate) } catch {
+            let message = Self.failure(error, status: (socket.response as? HTTPURLResponse)?.statusCode)
+            close(); throw VoiceError.message(message)
+        }
     }
     func append(_ pcm: Data) async throws {
         guard pcm.count <= 96_000 else { throw VoiceError.message("Voice upload backlog exceeded its limit. Retry.") }
@@ -172,6 +186,8 @@ struct RealtimeTranscriptAccumulator {
     private var started = 0.0
     private var deadline = 0.0
     private var committed = false
+    private var connected = false
+    private var connectDeadline = 0.0
     func start() {
         cancel()
         guard lease == nil else { phase = .failed; message = "Microphone permission is still pending. Retry after it finishes."; return }
@@ -179,9 +195,9 @@ struct RealtimeTranscriptAccumulator {
         guard admission.acquireCloud(token, cancel: { [weak self] in self?.cancel() }) else {
             phase = .failed; message = "Another microphone session or private note editor is active."; return
         }
-        lease = token; cloudRegistration = token; phase = .preparing; transcript = ""; sentBytes = 0; audio = Data(); committed = false
+        lease = token; cloudRegistration = token; phase = .preparing; transcript = ""; sentBytes = 0; audio = Data(); committed = false; connected = false
         onTranscript?("")
-        deadline = now() + 10; message = "Connecting to OpenAI Realtime…"
+        deadline = now() + 10; connectDeadline = deadline; message = "Preparing microphone…"
         if automaticTicks {
             let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
             self.timer = timer; RunLoop.main.add(timer, forMode: .common)
@@ -196,28 +212,34 @@ struct RealtimeTranscriptAccumulator {
                 let allowed = await requestPermission()
                 awaitingPermission = false
                 guard token == generation, !Task.isCancelled else { releaseLease(); return }
-                guard allowed else { throw VoiceError.message("Microphone access is off. Enable it in macOS settings, then retry.") }
+                guard allowed else { throw VoiceError.message("Microphone access is off. Enable Rota in System Settings → Privacy & Security → Microphone, then retry.") }
+                // Record while connecting, so the first words are kept. Audio
+                // stays in memory until the provider accepts the session.
+                let mic = makeMicrophone(); try mic.start(); microphone = mic
+                started = now(); deadline = started + 12
+                phase = .listening; message = listeningMessage
                 try await service.start { [weak self] event in
                     guard let self, token == self.generation else { return }
                     self.receive(event)
                 }
-            } catch { if token == generation { fail("OpenAI voice setup failed. Check your OpenAI key in General → Account & Sync, microphone access, and connection; retry explicitly.") } }
+            } catch { if token == generation { fail(VoiceError.describe(error, fallback: "OpenAI voice setup failed. Check your connection, then retry.")) } }
         }
     }
     private func releaseLease() {
         guard !awaitingPermission, let lease else { return }
         admission.release(lease); self.lease = nil
     }
+    private var listeningMessage: String {
+        (microphone?.inputDeviceNotice.map { "\($0) " } ?? "")
+            + (connected ? "Listening · words update local search · Return chooses, never automatic" : "Listening · connecting to OpenAI…")
+    }
     private func receive(_ event: RealtimeStreamEvent) {
         switch event {
         case .ready:
-            guard phase == .preparing else { return }
-            do {
-                let mic = makeMicrophone(); try mic.start(); microphone = mic
-                started = now(); deadline = started + 12
-                phase = .listening
-                message = (mic.inputDeviceNotice.map { "\($0) " } ?? "") + "Listening · words update local search · Return chooses, never automatic"
-            } catch { fail("Could not start the microphone. Check macOS Sound settings and retry.") }
+            guard !connected, phase == .listening || phase == .finishing else { return }
+            connected = true
+            if phase == .listening { message = listeningMessage }
+            sendPending()
         case .transcript(let text, let final):
             guard phase == .listening || phase == .finishing else { return }
             transcript = String(text.prefix(2048)); onTranscript?(transcript)
@@ -233,8 +255,9 @@ struct RealtimeTranscriptAccumulator {
             return
         }
         guard phase == .listening, let mic = microphone else { return }
+        if !connected && now() >= connectDeadline { fail("OpenAI did not answer. Check your connection, then retry."); return }
         let (pcm, speechAt, failed) = mic.buffer.snapshot()
-        guard !failed else { fail("Microphone conversion failed. Audio stopped; retry."); return }
+        guard !failed else { fail(mic.buffer.failureMessage); return }
         audio = pcm
         if now() >= deadline || (speechAt != nil && now() - speechAt! > 0.85) { finish(); return }
         sendPending()
@@ -249,7 +272,7 @@ struct RealtimeTranscriptAccumulator {
         sendPending()
     }
     private func sendPending() {
-        guard upload == nil, let service, phase == .listening || phase == .finishing else { return }
+        guard connected, upload == nil, let service, phase == .listening || phase == .finishing else { return }
         let token = generation
         upload = Task { [weak self] in
             guard let self else { return }

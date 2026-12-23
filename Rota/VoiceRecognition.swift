@@ -10,6 +10,9 @@ final class VoiceAudioBuffer: @unchecked Sendable {
     private var speechAt: TimeInterval?
     private let now: @Sendable () -> TimeInterval
     private var failed = false
+    private var failureReason = VoiceAudioBuffer.conversionFailure
+    static let conversionFailure = "Microphone audio conversion failed. Please try again."
+    static let deviceLost = "The microphone was disconnected or changed. Check it, then retry."
     private let maximumBytes: Int
     private var levels = [Double](repeating: 0, count: 48)
     init(now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, maximumBytes: Int = VoiceAudioBuffer.maximumBytes) { self.now = now; self.maximumBytes = maximumBytes }
@@ -24,7 +27,8 @@ final class VoiceAudioBuffer: @unchecked Sendable {
         levels.append(min(1, sqrt(level) * 2.5)); levels.removeFirst()
         if level > 0.008 { speechAt = now() }
     }
-    func fail() { lock.lock(); failed = true; lock.unlock() }
+    func fail(_ reason: String = VoiceAudioBuffer.conversionFailure) { lock.lock(); failed = true; failureReason = reason; lock.unlock() }
+    var failureMessage: String { lock.lock(); defer { lock.unlock() }; return failureReason }
     func snapshot() -> (Data, TimeInterval?, Bool) {
         lock.lock(); defer { lock.unlock() }
         return (pcm, speechAt, failed)
@@ -66,6 +70,7 @@ extension VoiceAudioCapturing {
         self.buffer = VoiceAudioBuffer(maximumBytes: sampleRate * 2 * 12)
     }
     private var engine: AVAudioEngine?
+    private var configurationObserver: NSObjectProtocol?
     func start() throws {
         let sampleRate = sampleRate
         let engine = AVAudioEngine()
@@ -101,8 +106,19 @@ extension VoiceAudioCapturing {
         }
         do { engine.prepare(); try engine.start(); self.engine = engine }
         catch { input.removeTap(onBus: 0); throw VoiceError.message("Could not start the microphone. Check macOS Sound settings.") }
+        // Unplugging or switching the device stops the engine silently. Say so
+        // at once instead of waiting out the no-speech limit.
+        configurationObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
+            object: engine, queue: nil) { [weak self] _ in
+            // Posted on the engine's own queue, where the engine must not be released.
+            Task { @MainActor in
+                if self?.engine?.isRunning == false { buffer.fail(VoiceAudioBuffer.deviceLost) }
+            }
+        }
     }
     func stop() {
+        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
+        configurationObserver = nil
         if let engine { engine.stop(); engine.inputNode.removeTap(onBus: 0) }
         engine = nil
     }
@@ -151,13 +167,29 @@ extension VoiceAudioCapturing {
     private var worker: Task<Void, Never>?
     private var operation: Task<Void, Never>?
     private var workerID: UUID?
-    private var queued: (Data, Bool)?
+    private struct Upload {
+        let id = UUID()
+        let wav: Data
+        let final: Bool
+        /// Set when speech had already paused: the upload then holds everything
+        /// said up to that moment, and answers for the final audio if nothing follows.
+        var pausedAfter: TimeInterval?
+    }
+    private var queued: Upload?
+    private var current: Upload?
+    private var pausedAfter: TimeInterval?
+    private var pausedDecision: (speechAt: TimeInterval, decision: VoiceDecision)?
+    private var promotedID: UUID?
+    private var finalUpload: Upload?
+    /// Silence that ends a command, and the shorter pause that starts matching it.
+    static let endpointSilence: TimeInterval = 0.85
+    static let pauseSilence: TimeInterval = 0.3
     private var generation = UUID()
     private var started: TimeInterval = 0
     private var sentAt = -TimeInterval.infinity
     private var finalDeadline: TimeInterval?
     private var finalPending = false
-    private var lastProvisionalTranscript: String?
+    private var classified: (transcript: String, decision: VoiceDecision)?
     var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var automaticTicks = true
     var finalMatchingBudget: TimeInterval = 15
@@ -224,7 +256,7 @@ extension VoiceAudioCapturing {
         }
         microphoneLease = microphoneID; cloudRegistration = microphoneID
         deliveredFinal = false
-        finalPending = false; finalDeadline = nil
+        resetUploads()
         transcript = ""; decision = nil; selected = .up
         phase = .preparing; message = "Preparing voice credentials…"
         preparation = Task { [weak self] in
@@ -271,14 +303,21 @@ extension VoiceAudioCapturing {
         guard phase == .listening, let microphone else { return }
         waveform = microphone.buffer.waveform()
         let (pcm, speechAt, failed) = microphone.buffer.snapshot()
-        if failed { fail(VoiceError.message("Microphone audio conversion failed. Please try again.")); return }
+        if failed { fail(VoiceError.message(microphone.buffer.failureMessage)); return }
         let elapsed = now() - started
-        if elapsed >= 12 || (speechAt != nil && now() - speechAt! > 0.85 && elapsed > 0.8) {
+        if elapsed >= 12 || (speechAt != nil && now() - speechAt! > Self.endpointSilence && elapsed > 0.8) {
             finishListening(); return
         }
         if speechAt == nil && elapsed > 5 { fail(VoiceError.message("No speech heard. Tap the center to retry.")); return }
-        if speechAt != nil && elapsed > 0.7 && now() - sentAt >= 1.2 {
-            sentAt = now(); enqueue(VoiceAudioBuffer.wav(pcm), final: false)
+        guard let speechAt else { return }
+        if now() - speechAt >= Self.pauseSilence && elapsed > 0.5 {
+            guard pausedAfter != speechAt else { return } // All speech is already uploaded.
+            pausedAfter = speechAt; sentAt = now()
+            // Probably the whole command: it outranks an older, shorter preview.
+            if worker != nil { operation?.cancel(); cloud?.cancelRequests() }
+            enqueue(Upload(wav: VoiceAudioBuffer.wav(pcm), final: false, pausedAfter: speechAt))
+        } else if elapsed > 0.7 && now() - sentAt >= 1.2 {
+            sentAt = now(); enqueue(Upload(wav: VoiceAudioBuffer.wav(pcm), final: false))
         }
     }
     private func checkMatchingDeadline() {
@@ -292,17 +331,35 @@ extension VoiceAudioCapturing {
         let (pcm, speechAt, failed) = microphone.buffer.snapshot()
         microphone.buffer.clear(); self.microphone = nil
         releaseMicrophoneIfSafe()
-        guard !failed, speechAt != nil, !pcm.isEmpty else { fail(VoiceError.message("No speech heard. Tap the center to retry.")); return }
+        guard !failed, let speechAt, !pcm.isEmpty else {
+            fail(VoiceError.message(failed ? microphone.buffer.failureMessage : "No speech heard. Tap the center to retry.")); return
+        }
         phase = .matching; message = "Transcribing your speech…"
         finalPending = true
         finalDeadline = now() + max(0, finalMatchingBudget)
+        let final = Upload(wav: VoiceAudioBuffer.wav(pcm), final: true)
+        // Nothing was said since the pause upload, so its answer is the final one.
+        if worker == nil, let pausedDecision, pausedDecision.speechAt == speechAt {
+            guard isCatalogCurrent(catalog) else { fail(Self.catalogChanged); return }
+            receive(pausedDecision.decision, final: true); return
+        }
+        if let current, current.pausedAfter == speechAt {
+            promotedID = current.id; finalUpload = final // Kept in case that upload fails.
+            message = "Matching your command…"
+            tick(); return
+        }
         // Priority starts with final audio, not after the final STT response.
         operation?.cancel(); cloud?.cancelRequests()
-        enqueue(VoiceAudioBuffer.wav(pcm), final: true)
+        enqueue(final)
         tick()
     }
-    private func enqueue(_ wav: Data, final: Bool) {
-        queued = (wav, final) // Coalesce snapshots; at most one network pipeline.
+    private static let catalogChanged = VoiceError.message("The available actions or active application changed. Please try again. Nothing was run.")
+    private func resetUploads() {
+        queued = nil; current = nil; finalDeadline = nil; finalPending = false; classified = nil
+        pausedAfter = nil; pausedDecision = nil; promotedID = nil; finalUpload = nil
+    }
+    private func enqueue(_ upload: Upload) {
+        queued = upload // Coalesce snapshots; at most one network pipeline.
         guard worker == nil else { return }
         let id = UUID()
         let admission = pipelineAdmission
@@ -321,38 +378,40 @@ extension VoiceAudioCapturing {
                 // publish after the actual operation has drained and released.
                 if let finalResult, token == self.generation { self.receive(finalResult, final: true) }
             }
-            while token == self.generation, let (audio, isFinal) = self.queued, let cloud = self.cloud {
-                self.queued = nil
+            while token == self.generation, let upload = self.queued, let cloud = self.cloud {
+                self.queued = nil; self.current = upload
+                // A pause upload can become the final one while it is running.
+                @MainActor func isFinal() -> Bool { upload.final || self.promotedID == upload.id }
                 var completedDecision: VoiceDecision?
                 var completedTranscript: String?
                 let operation = Task { @MainActor in
                   do {
-                    self.message = isFinal ? "Transcribing your speech…" : "Listening · transcribing a preview…"
-                    let text = try await cloud.transcribe(audio)
+                    self.message = isFinal() ? "Transcribing your speech…" : "Listening · transcribing a preview…"
+                    let text = try await cloud.transcribe(upload.wav)
                     guard token == self.generation, !Task.isCancelled else { return }
-                    guard !self.finalPending || isFinal else { return }
+                    guard !self.finalPending || isFinal() else { return }
                     self.checkMatchingDeadline()
-                    guard token == self.generation, !Task.isCancelled, !self.finalPending || isFinal else { return }
-                    guard self.isCatalogCurrent(self.catalog) else {
-                        self.fail(VoiceError.message("The available actions or active application changed. Please try again. Nothing was run.")); return
-                    }
+                    guard token == self.generation, !Task.isCancelled, !self.finalPending || isFinal() else { return }
+                    guard self.isCatalogCurrent(self.catalog) else { self.fail(Self.catalogChanged); return }
                     if !text.isEmpty, self.transcript != text { self.transcript = text }
                     guard !text.isEmpty else {
-                        if isFinal { throw VoiceError.message("No speech recognized. Tap the center to retry.") }
+                        if upload.final { throw VoiceError.message("No speech recognized. Tap the center to retry.") }
                         return
                     }
-                    if !isFinal, self.lastProvisionalTranscript == text { return }
-                    self.message = isFinal ? "Jev is ranking your available actions…" : "Listening · Jev is ranking a preview…"
+                    completedTranscript = text
+                    // Same words, same catalog: the answer is already known.
+                    if let classified = self.classified, classified.transcript == text { completedDecision = classified.decision; return }
+                    if let local = VoiceLocalMatcher.match(text, catalog: self.catalog) { completedDecision = local; return }
+                    self.message = isFinal() ? "Jev is ranking your available actions…" : "Listening · Jev is ranking a preview…"
                     let decision = try await cloud.classify(text, catalog: self.catalog)
                     guard token == self.generation, !Task.isCancelled else { return }
-                    guard !self.finalPending || isFinal else { return }
+                    guard !self.finalPending || isFinal() else { return }
                     self.checkMatchingDeadline()
-                    guard token == self.generation, !Task.isCancelled, !self.finalPending || isFinal else { return }
+                    guard token == self.generation, !Task.isCancelled, !self.finalPending || isFinal() else { return }
                     completedDecision = decision
-                    completedTranscript = text
                   } catch {
                     guard token == self.generation, !Task.isCancelled else { return }
-                    if isFinal { self.fail(error); return }
+                    if upload.final { self.fail(error); return }
                     // A transient partial failure may recover on the final request.
                     if !self.finalPending { self.message = "Preview unavailable · still listening. Tap the center to finish and retry matching." }
                   }
@@ -361,18 +420,20 @@ extension VoiceAudioCapturing {
                 // Cancellation requests do not release admission: a transport
                 // which ignores cancellation must drain before another starts.
                 await operation.value
-                if self.workerID == id { self.operation = nil }
+                if self.workerID == id { self.operation = nil; self.current = nil }
                 self.checkMatchingDeadline()
                 guard token == self.generation else { return }
-                if let decision = completedDecision {
-                    guard self.isCatalogCurrent(self.catalog) else {
-                        self.fail(VoiceError.message("The available actions or active application changed. Please try again. Nothing was run.")); return
-                    }
-                    if isFinal { finalResult = decision; return }
+                if let decision = completedDecision, let transcript = completedTranscript {
+                    guard self.isCatalogCurrent(self.catalog) else { self.fail(Self.catalogChanged); return }
+                    if isFinal() { finalResult = decision; return }
                     if !self.finalPending {
-                        self.lastProvisionalTranscript = completedTranscript
+                        self.classified = (transcript, decision)
+                        if let speechAt = upload.pausedAfter { self.pausedDecision = (speechAt, decision) }
                         self.receive(decision, final: false)
                     }
+                } else if self.promotedID == upload.id {
+                    // The early upload failed; the complete recording gets its own try.
+                    self.promotedID = nil; self.queued = self.finalUpload; self.finalUpload = nil
                 }
             }
         }
@@ -408,16 +469,17 @@ extension VoiceAudioCapturing {
         releaseMicrophoneIfSafe()
         if let id = cloudRegistration { microphoneAdmission.endCloud(id); cloudRegistration = nil }
         timer?.invalidate(); timer = nil
-        operation?.cancel(); queued = nil; finalDeadline = nil; finalPending = false; lastProvisionalTranscript = nil
+        operation?.cancel(); resetUploads()
         cloud?.close(); cloud = nil
         waveform = Array(repeating: 0, count: 48)
         decision = nil; phase = .failed; autoSelecting = false
-        message = (error as? VoiceError)?.errorDescription ?? "Voice service unavailable. Check your connection and try again. Nothing was run."
+        message = VoiceError.describe(error, fallback: "Voice service unavailable. Check your connection, then retry.")
+        if error is URLError { message += " Nothing was run." }
     }
     func cancel() {
         generation = UUID()
         preparation?.cancel(); preparation = nil
-        operation?.cancel(); queued = nil; finalDeadline = nil; finalPending = false; lastProvisionalTranscript = nil
+        operation?.cancel(); resetUploads()
         microphone?.stop(); microphone?.buffer.clear(); microphone = nil
         releaseMicrophoneIfSafe()
         if let id = cloudRegistration { microphoneAdmission.endCloud(id); cloudRegistration = nil }

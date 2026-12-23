@@ -80,7 +80,7 @@ import AppKit
     clockVoice.now={clock}; clockVoice.automaticTicks=false; clockVoice.admission=VoiceMicrophoneAdmission()
     clockVoice.makeTransport={ throw VoiceError.message("No key") }
     clockVoice.start(); try await eventually { clockVoice.phase == .failed }
-    precondition(!clockVoice.admission.occupied)
+    precondition(!clockVoice.admission.occupied && clockVoice.message == "No key", "The specific setup problem must reach the user")
     clock=100; clockVoice.tick()
     let pending=RealtimeLauncherSession(), pendingGate=VoiceMicrophoneAdmission(), pendingTransport=MockRealtimeTransport()
     var permission:CheckedContinuation<Bool,Never>?
@@ -92,9 +92,31 @@ import AppKit
     precondition(pending.phase == .cancelled && pendingTransport.closed)
     let timeout=RealtimeLauncherSession(), timeoutTransport=MockRealtimeTransport(); timeoutTransport.sendReady=false
     var timeoutClock=0.0; timeout.now={timeoutClock}; timeout.automaticTicks=false
-    timeout.admission=VoiceMicrophoneAdmission(); timeout.makeTransport={timeoutTransport}; timeout.requestPermission={true}
+    timeout.admission=VoiceMicrophoneAdmission(); let timeoutMic=MockRealtimeMicrophone(); timeout.makeTransport={timeoutTransport}; timeout.makeMicrophone={timeoutMic}; timeout.requestPermission={true}
     timeout.start(); try await eventually { timeoutTransport.callback != nil }
-    timeoutClock=11; timeout.tick(); precondition(timeout.phase == .failed && timeoutTransport.closed)
+    timeoutClock=11; timeout.tick(); precondition(timeout.phase == .failed && timeoutTransport.closed && timeoutMic.stops > 0 && timeout.message.contains("connection"))
+    // Words spoken while connecting are kept and sent once, in order, even if
+    // the speaker finishes before the provider accepts the session.
+    for finishEarly in [false, true] {
+        let early=RealtimeLauncherSession(), slow=MockRealtimeTransport(), earlyMic=MockRealtimeMicrophone(); slow.sendReady=false
+        early.automaticTicks=false; early.admission=VoiceMicrophoneAdmission(); early.makeTransport={slow}; early.makeMicrophone={earlyMic}; early.requestPermission={true}
+        early.start(); try await eventually { slow.callback != nil }
+        precondition(early.phase == .listening && earlyMic.starts == 1,"Listening must not wait for the connection")
+        let spoken=Data((0..<9600).map { UInt8($0 % 251) })
+        earlyMic.buffer.append(spoken,rms:0.1); early.tick()
+        if finishEarly { early.finish(); precondition(early.phase == .finishing) }
+        for _ in 0..<20 { await Task.yield() }
+        precondition(slow.uploaded.isEmpty && slow.commits == 0,"Nothing may be sent before the session is accepted")
+        slow.callback?(.ready); try await eventually { slow.uploaded.count == 9600 }
+        if !finishEarly { early.finish() }
+        try await eventually { early.phase == .ready }
+        precondition(slow.uploaded == spoken && slow.commits == 1 && slow.closed)
+    }
+    precondition(OpenAIRealtimeTransport.failure(URLError(.badServerResponse),status:401).contains("OpenAI rejected the API key"))
+    precondition(OpenAIRealtimeTransport.failure(URLError(.notConnectedToInternet),status:nil).contains("No internet connection"))
+    precondition(OpenAIRealtimeTransport.failure(URLError(.networkConnectionLost),status:101).contains("Could not reach"))
+    var coded = RealtimeTranscriptAccumulator()
+    precondition(coded.accept(["type":"error","error":["code":"invalid_api_key","message":"fixture-secret"]]) == .failure(OpenAIRealtimeTransport.failure(URLError(.unknown),status:401)))
     precondition(LauncherMenuCatalog.scan(pid:ProcessInfo.processInfo.processIdentifier).isEmpty)
     precondition(LauncherMenuCatalog.execute(LauncherMenuAction(pid:-1,indices:[],titles:[])) != nil)
     let app=ExplorerApplication(bundleID:"com.example.safari",name:"Safari",url:URL(fileURLWithPath:"/tmp/Safari.app"))

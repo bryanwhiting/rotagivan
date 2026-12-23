@@ -7,6 +7,8 @@ private final class VoiceFixtureProtocol: URLProtocol, @unchecked Sendable {
     private static var held: VoiceFixtureProtocol?
     private static var stops = 0
     private static var holdNumber: Int?
+    private static var status = 200, drops = 0
+    static func answer(status: Int = 200, drops: Int = 0) { lock.lock(); self.status = status; self.drops = drops; lock.unlock() }
     static func reset(hold: Int? = nil) {
         lock.lock(); defer { lock.unlock() }
         requests = []; held = nil; stops = 0; holdNumber = hold
@@ -29,7 +31,10 @@ private final class VoiceFixtureProtocol: URLProtocol, @unchecked Sendable {
         Self.requests.append(recorded)
         let hold = Self.requests.count == Self.holdNumber
         if hold { Self.held = self }
+        let status = Self.status, drop = Self.drops > 0
+        if drop { Self.drops -= 1 }
         Self.lock.unlock()
+        if drop { client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost)); return }
         if hold { return }
         do {
             let body: Data
@@ -51,7 +56,7 @@ private final class VoiceFixtureProtocol: URLProtocol, @unchecked Sendable {
                 body = try JSONSerialization.data(withJSONObject: ["answers": ["action": ["type": "choice", "choice": winner,
                     "confidence": 1.0, "probabilities": probabilities]]])
             }
-            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200,
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status,
                 httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: body)
             client?.urlProtocolDidFinishLoading(self)
@@ -90,9 +95,31 @@ private func transportEventually(_ condition: () -> Bool) async {
     static func cloud() -> OpenRouterVoiceCloud {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [VoiceFixtureProtocol.self]
-        return OpenRouterVoiceCloud(key: "offline-fixture-not-a-credential", configuration: configuration)
+        return OpenRouterVoiceCloud(key: "offline-fixture-not-a-credential", session: OpenRouterVoiceCloud.makeSession(configuration))
+    }
+    static func localMatching() {
+        func action(_ title: String, app: Bool = true, words: [[String]] = [], enabled: Bool = true) -> VoiceRegisteredAction {
+            VoiceRegisteredAction(action: app ? .openApp(bundleID: "fixture." + title, name: title) : .media(.mute),
+                detail: "Fixture", actionName: app ? nil : title, keywordSets: words, enabled: enabled)
+        }
+        let slack = action("Slack", words: [["team chat", "messages"]]), cafe = action("Café-Pro")
+        let mute = action("Mute", app: false), stop = action("Stop", app: false)
+        let catalog = [slack, cafe, mute, stop, action("Hidden", enabled: false)]
+        for (spoken, expected) in [("Open Slack.", slack), ("slack", slack), ("Please launch Slack", slack), ("switch to slack please", slack),
+            ("Team chat", slack), ("open cafe pro", cafe), ("mute", mute)] {
+            precondition(VoiceLocalMatcher.match(spoken, catalog: catalog)?.matches.map(\.id) == [expected.id], "Must match locally: \(spoken)")
+        }
+        for spoken in ["", "open", "open slack settings", "don't open Slack", "stop", "cancel", "hidden", "launch mute"] {
+            precondition(VoiceLocalMatcher.match(spoken, catalog: catalog) == nil, "Must be left to Jev: \(spoken)")
+        }
+        precondition(VoiceLocalMatcher.match("mute", catalog: [mute, action("Mute")]) == nil, "Two exact names are ambiguous")
+        let large = (0..<1000).map { action("Fixture \($0)") }
+        let started = Date()
+        for _ in 0..<20 { precondition(VoiceLocalMatcher.match("nothing like it", catalog: large) == nil) }
+        print("Local match over 1000 actions: \(Date().timeIntervalSince(started) * 50) ms")
     }
     static func main() async throws {
+        localMatching()
         VoiceFixtureProtocol.reset(hold: 1)
         let client = cloud()
         let first = Task { try await client.transcribe(Data([1, 2])) }
@@ -112,6 +139,26 @@ private func transportEventually(_ condition: () -> Bool) async {
         client.close()
         do { _ = try await client.transcribe(Data()); preconditionFailure("Closed client accepted work") } catch {}
         precondition(VoiceFixtureProtocol.snapshot().0.count == countBeforeClose)
+
+        let next = URLSessionConfiguration.ephemeral
+        next.protocolClasses = [VoiceFixtureProtocol.self]
+        let pool = OpenRouterVoiceCloud.makeSession(next)
+        let earlier = OpenRouterVoiceCloud(key: "offline-fixture-not-a-credential", session: pool)
+        earlier.close()
+        let later = OpenRouterVoiceCloud(key: "offline-fixture-not-a-credential", session: pool)
+        VoiceFixtureProtocol.reset(); VoiceFixtureProtocol.answer(drops: 1)
+        let recovered = try await later.transcribe(Data([1]))
+        precondition(recovered == "fixture command" && VoiceFixtureProtocol.snapshot().0.count == 2,
+            "Closing one client must keep the shared pool usable, and a dropped idle connection must be retried once")
+        VoiceFixtureProtocol.reset(); VoiceFixtureProtocol.answer(drops: 2)
+        do { _ = try await later.transcribe(Data([1])); preconditionFailure("Repeated drops must fail") }
+        catch { precondition(VoiceError.describe(error, fallback: "").contains("Could not reach")) }
+        for (status, expected) in [(401, "rejected the API key"), (402, "out of credits"), (429, "limiting"), (503, "having trouble")] {
+            VoiceFixtureProtocol.answer(status: status)
+            do { _ = try await later.transcribe(Data([1])); preconditionFailure("HTTP \(status) must fail") }
+            catch { precondition(VoiceError.describe(error, fallback: "").contains(expected)) }
+        }
+        VoiceFixtureProtocol.answer()
 
         let catalog = (0..<300).map { index in
             VoiceRegisteredAction(action: .openApp(bundleID: "fixture.app.\(index)", name: "Fixture \(index)"), detail: "Offline fixture")
@@ -153,6 +200,13 @@ private func transportEventually(_ condition: () -> Bool) async {
             "Held second batch must acknowledge cancellation, not merely a prior completed request")
         precondition(VoiceFixtureProtocol.snapshot().0.count == 2, "Cancellation must suppress finalists request")
         cancelledBatches.close()
+        // Holding the first batch must not hold back the second.
+        VoiceFixtureProtocol.reset(hold: 1)
+        let parallel = cloud()
+        let parallelBatches = Task { try await parallel.classify("fixture", catalog: catalog) }
+        await transportEventually { VoiceFixtureProtocol.snapshot().0.count == 2 }
+        parallel.close()
+        do { _ = try await parallelBatches.value; preconditionFailure("Closed batches succeeded") } catch {}
         print("Offline actual URLSession cancellation/drain, reuse, close, and Jev batching: PASS")
     }
 }

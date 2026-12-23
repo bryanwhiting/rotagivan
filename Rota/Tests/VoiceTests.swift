@@ -21,11 +21,11 @@ private final class FakeVoiceCloud: VoiceCloudServing {
         precondition(String(data: wav.prefix(4), encoding: .ascii) == "RIFF")
         requests += 1
         try await Task.sleep(nanoseconds: delay)
-        return "open Slack"
+        return "bring up Slack"
     }
     func classify(_ transcript: String, catalog: [VoiceRegisteredAction]) async throws -> VoiceDecision {
         classifications += 1
-        precondition(transcript == "open Slack")
+        precondition(transcript == "bring up Slack")
         return decision
     }
 }
@@ -122,13 +122,25 @@ private final class GatedVoiceCloud: VoiceCloudServing, @unchecked Sendable {
         lock.lock(); let (_, continuation) = pending.removeFirst(); active -= 1; lock.unlock()
         continuation.resume(with: result)
     }
-    func text(_ value: String = "open Slack") { resolve(.success(.text(value))) }
+    /// Not an action name, so it still needs classification.
+    func text(_ value: String = "bring up Slack") { resolve(.success(.text(value))) }
     func decision(_ value: VoiceDecision) { resolve(.success(.decision(value))) }
     func error() { resolve(.failure(VoiceError.message("Fixture connection failed"))) }
 }
 
 @main struct VoiceTests {
-    @MainActor static func main() async throws {
+    /// Runs under a real application loop: an async `main` exits with 0 as soon
+    /// as anything stops the main run loop, silently skipping later checks, and
+    /// popovers only finish closing while the application is running.
+    @MainActor static func main() {
+        setvbuf(stdout, nil, _IONBF, 0)
+        Task { @MainActor in
+            do { try await run(); exit(0) }
+            catch { print("VoiceTests failed: \(error)"); exit(1) }
+        }
+        while true { NSApplication.shared.run() }
+    }
+    @MainActor static func run() async throws {
         let slack = VoiceRegisteredAction(action: .openApp(bundleID: "com.tinyspeck.slackmacgap", name: "Slack"),
                                           detail: "Launch or activate Slack.")
         let mute = VoiceRegisteredAction(action: .media(.mute), detail: "Toggle system output mute.")
@@ -213,7 +225,7 @@ private final class GatedVoiceCloud: VoiceCloudServing, @unchecked Sendable {
         session.finishListening()
         precondition(mic.stops == 1 && mic.buffer.snapshot().0.isEmpty)
         try await Task.sleep(nanoseconds: 50_000_000)
-        precondition(session.phase == .ready && session.transcript == "open Slack")
+        precondition(session.phase == .ready && session.transcript == "bring up Slack")
         precondition(session.selectedMatch?.id == slack.id)
         session.select(.right); precondition(session.selectedMatch?.id == mute.id)
         session.select(.down); precondition(session.selectedMatch?.id == pause.id)
@@ -604,10 +616,83 @@ private final class GatedVoiceCloud: VoiceCloudServing, @unchecked Sendable {
         liveMic.speech(); liveVoice.finishListening()
         await voiceEventually({ liveCloud.pendingStages == ["stt"] }, "Final audio must still transcribe after partial dedup")
         liveCloud.text("second live command")
-        await voiceEventually({ liveCloud.pendingStages == ["classify"] }, "Final transcript must always classify even if its text repeats")
-        liveVoice.cancel(); liveCloud.error()
-        for _ in 0..<30 { await Task.yield() }
+        await voiceEventually({ liveVoice.phase == .ready }, "A repeated final transcript must reuse the answer for those exact words")
+        precondition(liveCloud.stages.filter { $0 == "classify" }.count == 2 && liveVoice.selectedMatch?.id == mute.id)
+        liveVoice.cancel()
         precondition(liveVoice.phase == .cancelled && liveVoice.decision == nil)
+
+        // A pause uploads the command early; with no more speech, that upload
+        // is the final answer, whichever stage it has reached at the endpoint.
+        for stage in ["stt", "classify", "done", "error", "resumed"] {
+            let (voice, microphone, cloud, clock) = timedVoice()
+            var finals = 0
+            voice.onFinalMatch = { finals += 1 }
+            await listening(voice); microphone.speech()
+            clock.advance(0.55); voice.tick()
+            await voiceEventually({ cloud.pendingStages == ["stt"] }, "A pause must upload before the endpoint")
+            clock.advance(0.05); voice.tick(); voice.tick()
+            precondition(voice.phase == .listening && cloud.cancelCount == 0, "One pause makes one upload")
+            if stage == "classify" || stage == "done" {
+                cloud.text(); await voiceEventually({ cloud.pendingStages == ["classify"] }, "Pause upload must classify")
+            }
+            if stage == "done" {
+                cloud.decision(decision); await voiceEventually({ voice.decision != nil && !voice.pipelineAdmission.occupied }, "Pause result must preview")
+                precondition(voice.selectedMatch == nil && finals == 0, "A pause result cannot run before the endpoint")
+            }
+            if stage == "resumed" { microphone.speech() }
+            clock.advance(0.86); voice.tick()
+            if stage == "resumed" {
+                await voiceEventually({ cloud.cancelCount == 1 }, "More speech must supersede the pause upload")
+                cloud.text("stale"); await voiceEventually({ cloud.pendingStages == ["stt"] }, "The complete recording must be transcribed")
+                precondition(voice.transcript != "stale")
+            } else { precondition(cloud.cancelCount == 0, "The pause upload must be kept, not cancelled and repeated") }
+            if stage == "error" {
+                cloud.error(); await voiceEventually({ cloud.pendingStages == ["stt"] }, "A failed pause upload must fall back to the complete recording")
+            }
+            if stage == "stt" || stage == "error" || stage == "resumed" {
+                cloud.text(); await voiceEventually({ cloud.pendingStages == ["classify"] }, "Endpoint must classify")
+            }
+            if stage != "done" { cloud.decision(decision) }
+            await voiceEventually({ voice.phase == .ready }, "Pause upload must complete: \(stage)")
+            let uploads = stage == "error" || stage == "resumed" ? 2 : 1
+            precondition(finals == 1 && voice.selectedMatch?.id == slack.id && cloud.maxActive == 1 &&
+                cloud.stages.filter { $0 == "stt" }.count == uploads, "Unexpected uploads for \(stage): \(cloud.stages)")
+            voice.cancel()
+        }
+        // A pause upload that never answers still obeys the one deadline.
+        do {
+            let (voice, microphone, cloud, clock) = timedVoice()
+            await listening(voice); microphone.speech(); clock.advance(0.55); voice.tick()
+            await voiceEventually({ cloud.pendingStages == ["stt"] }, "Pause deadline fixture")
+            clock.advance(0.5); voice.tick(); clock.advance(3.01); voice.tick()
+            precondition(voice.phase == .failed && voice.message.contains("timed out"))
+            cloud.text(); for _ in 0..<30 { await Task.yield() }
+            precondition(voice.phase == .failed && cloud.stages == ["stt"])
+        }
+        // An exact action name needs no classification request at all.
+        do {
+            let (voice, microphone, cloud, _) = timedVoice()
+            await listening(voice); microphone.speech(); voice.finishListening()
+            await voiceEventually({ cloud.pendingStages == ["stt"] }, "Exact name fixture")
+            cloud.text("Open Slack.")
+            await voiceEventually({ voice.phase == .ready }, "Exact names must match locally")
+            precondition(voice.selectedMatch?.id == slack.id && cloud.stages == ["stt"])
+            voice.cancel()
+        }
+        // Each missing piece names itself and what to do.
+        for (error, expected) in [(URLError(.notConnectedToInternet) as Error, "No internet connection"),
+            (VoiceError.message(OpenRouterCredential.missingKey), "Settings → Sync & backup")] {
+            let (voice, _, _, _) = timedVoice()
+            voice.makeCloud = { throw error }
+            voice.start(catalog: catalog)
+            await voiceEventually({ voice.phase == .failed }, "Preparation error must fail")
+            precondition(voice.message.contains(expected), voice.message)
+        }
+        do {
+            let (voice, microphone, _, _) = timedVoice()
+            await listening(voice); microphone.speech(); microphone.buffer.fail(VoiceAudioBuffer.deviceLost); voice.tick()
+            precondition(voice.phase == .failed && voice.message == VoiceAudioBuffer.deviceLost && microphone.stops > 0)
+        }
 
         // Exercise the real endpoint branch, without wall-clock sleeps or input.
         for endpoint in ["no-speech", "silence", "recording-limit"] {
@@ -828,7 +913,7 @@ private final class GatedVoiceCloud: VoiceCloudServing, @unchecked Sendable {
         let stopPressed = await pressWhenReady("temporary-intention-dictation-stop", window: popup)
         precondition(stopPressed)
         await voiceEventually({ hudNote.phase == .finished }, "Note transcription must finish without action classification")
-        precondition(hudNoteCloud.requests == 1 && hudNoteCloud.classifications == 0 && hudNote.transcript == "open Slack")
+        precondition(hudNoteCloud.requests == 1 && hudNoteCloud.classifications == 0 && hudNote.transcript == "bring up Slack")
         precondition(fake.requests == previousRequests && executed.count == previousExecutions,
             "Note STT stays separate from action voice and never executes actions")
         let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,

@@ -1,7 +1,7 @@
 // The settings-window replica on the home page: sidebar tabs (arrow keys
 // move between sections), a sidebar toggle, switches, segmented controls with
 // a sliding thumb, and steppers. The tile stepper redraws the HUD preview.
-import { lensPath, tilePath } from "./wheel-data";
+import { hudMarkup } from "./wheel-data";
 
 const root = document.querySelector<HTMLElement>("[data-settings]");
 if (root) {
@@ -89,22 +89,26 @@ if (root) {
         choose(options[(index + step + options.length) % options.length], true);
       });
     });
-    placeThumb(group);
   });
-  window.addEventListener("resize", () => root.querySelectorAll<HTMLElement>("[data-seg]").forEach(placeThumb));
+  const placeThumbs = () => root.querySelectorAll<HTMLElement>("[data-seg]").forEach(placeThumb);
+  // Measuring lays the window out, so wait until it is close to the viewport.
+  new IntersectionObserver(
+    ([entry], observer) => {
+      if (!entry.isIntersecting) return;
+      observer.disconnect();
+      placeThumbs();
+      window.addEventListener("resize", placeThumbs);
+    },
+    { rootMargin: "200px" },
+  ).observe(root);
 
   // Steppers, and the HUD preview that follows "Tiles".
-  const preview = root.querySelector<SVGSVGElement>("[data-mini-wheel]");
+  const preview = root.querySelector<SVGGElement>(".sw-mini [data-face]");
   const previewLabel = root.querySelector<HTMLElement>("[data-preview-label]");
-  let tileCount = 8;
-  function updatePreview() {
+  function updatePreview(count: number) {
     if (!preview) return;
-    const sectors = preview.querySelector<SVGGElement>("[data-mini-sectors]")!;
-    sectors.innerHTML = Array.from({ length: tileCount }, (_, i) => `<path d="${tilePath(i, tileCount)}"/>`).join("");
-    const lens = preview.querySelector<SVGGElement>("[data-mini-lens]")!;
-    lens.querySelectorAll("path").forEach((p) => p.setAttribute("d", lensPath(tileCount)));
-    lens.setAttribute("transform", `rotate(${360 / tileCount} 152 152)`);
-    if (previewLabel) previewLabel.textContent = `${tileCount} tiles`;
+    preview.innerHTML = hudMarkup({ wheel: "main", lit: 1, count });
+    if (previewLabel) previewLabel.textContent = `${count} tiles`;
   }
   root.querySelectorAll<HTMLElement>("[data-stepper]").forEach((stepper) => {
     const output = stepper.querySelector("output")!;
@@ -117,10 +121,7 @@ if (root) {
     const render = () => {
       output.textContent = `${value}${unit}`;
       buttons.forEach((b) => (b.disabled = Number(b.dataset.delta) < 0 ? value <= min : value >= max));
-      if (stepper.hasAttribute("data-preview")) {
-        tileCount = value;
-        updatePreview();
-      }
+      if (stepper.hasAttribute("data-preview")) updatePreview(value);
     };
     buttons.forEach((button) =>
       button.addEventListener("click", () => {

@@ -1,183 +1,183 @@
 ---
 import Layout from "../layouts/Layout.astro";
+import "../styles/home.css";
+import HudDefs from "../components/HudDefs.astro";
 import Wheel from "../components/Wheel.astro";
-import Wallpaper from "../components/Wallpaper.astro";
-import MiniWheel from "../components/MiniWheel.astro";
+import HudMap from "../components/HudMap.astro";
 import SettingsWindow from "../components/SettingsWindow.astro";
 import DownloadButton from "../components/DownloadButton.astro";
-import Icon from "../components/Icon.astro";
-
-const privacy = [
-  {
-    icon: "mac" as const,
-    title: "Runs on your Mac",
-    body: "Gestures, hotkeys, macros and wheels. Rota asks for Accessibility because macOS requires it to read trackpad input, send the keystrokes you set up and move windows. You can take it back in System Settings at any time.",
-  },
-  {
-    icon: "cloud" as const,
-    title: "Leaves only when you ask",
-    body: "Sync uploads your settings only if you sign in. Voice mode sends audio to the provider you choose, with your own API key.",
-  },
-  {
-    icon: "update" as const,
-    title: "One small file a day",
-    body: "The daily update check downloads latest.json from this site. Nothing else phones home.",
-  },
-];
+import { hudMarkup } from "../scripts/wheel-data";
 ---
 
 <Layout
   title="Rota — a radial HUD for your Mac"
-  description="Tap your trackpad and a wheel of your apps, windows, Chrome tabs and macros opens under your pointer. Free for macOS."
+  description="Tap your trackpad and a wheel of your apps, windows, Chrome tabs and macros opens. Swipe toward a tile and lift to choose it. Free for macOS."
   stage
 >
-  <section class="stage hero" aria-labelledby="hero-heading">
-    <Wallpaper id="wp-hero" />
-    <div class="wrap hero-grid">
-      <div class="hero-copy">
-        <span class="overline">Rota for Mac</span>
-        <h1 id="hero-heading">Your Mac,<br /> one tap away.</h1>
-        <p class="lede">
-          Tap the trackpad and a wheel of your apps, windows, tabs and macros
-          opens under your pointer. Free for Mac.
-        </p>
-        <DownloadButton variant="large" />
-      </div>
-      <Wheel />
-    </div>
-  </section>
-
-  <section class="section wrap" aria-labelledby="how-heading">
-    <div class="section-head">
-      <span class="overline">How it works</span>
-      <h2 id="how-heading">Three moves, and you are there.</h2>
-    </div>
-    <ol class="moves">
-      <li>
-        <div class="move-art art-tap" aria-hidden="true">
-          <span class="pad"><i class="finger"></i><i class="ring"></i><i class="ring two"></i></span>
+  <div class="home">
+    <HudDefs />
+    <section class="home-hero" aria-labelledby="hero-heading">
+      <div class="wrap home-hero-grid">
+        <div>
+          <h1 id="hero-heading">Your Mac,<br /> one swipe away.</h1>
+          <p class="lede">
+            Tap the trackpad and your apps, windows, tabs and macros open in a
+            wheel. Swipe toward one and lift.
+          </p>
+          <DownloadButton variant="large" />
         </div>
-        <span class="step">01</span>
-        <h3>Tap the trackpad</h3>
-        <p>You pick the tap or swipe that opens each wheel. An Apple trackpad, a ZSA Navigator or a hotkey all work.</p>
-      </li>
-      <li>
-        <div class="move-art art-wheel" aria-hidden="true">
-          <MiniWheel id="mw-open" cursor />
-        </div>
-        <span class="step">02</span>
-        <h3>The wheel opens under your pointer</h3>
-        <p>Two to sixteen tiles, arranged the way you set them up. No Dock trip, no searching.</p>
-      </li>
-      <li>
-        <div class="move-art art-wheel" aria-hidden="true">
-          <MiniWheel id="mw-choose" lit={1} />
-        </div>
-        <span class="step">03</span>
-        <h3>Choose a tile</h3>
-        <p>It opens the app, tiles the window, runs the macro, or opens another wheel.</p>
-      </li>
-    </ol>
-  </section>
-
-  <section class="section wrap" aria-labelledby="tour-heading">
-    <div class="section-head center">
-      <span class="overline">Tour</span>
-      <h2 id="tour-heading">See it in a minute.</h2>
-      <p>
-        A 60-second tour of the wheel, window tiling, Chrome tabs, macros, sync
-        and Voice mode. Captions, no sound.
-      </p>
-    </div>
-    <figure class="mac-window tour-window">
-      <div class="mac-window-bar" aria-hidden="true">
-        <span class="lights"><i></i><i></i><i></i></span>
-        <span class="mac-window-title">Rota tour · 1:00</span>
+        <Wheel />
       </div>
-      <video controls playsinline preload="none" poster="/rota-tour-poster.jpg" width="1280" height="800">
-        <source src="/rota-tour.mp4" type="video/mp4" />
-        Your browser cannot play this video.
-        <a href="/rota-tour.mp4">Download the tour (MP4)</a>.
-      </video>
-    </figure>
-  </section>
+    </section>
 
-  <section class="section wrap" aria-labelledby="more-heading">
-    <div class="section-head center">
-      <span class="overline">Settings</span>
-      <h2 id="more-heading">Everything else, in one window.</h2>
-      <p>
-        The wheel covers apps, windows, tabs, Slack, macros, media and profiles.
-        The rest lives in Settings. Click through it.
-      </p>
-    </div>
-    <SettingsWindow />
-    <p class="works-with">
-      <span class="works-with-label">Works with</span>
-      <span>Apple trackpad</span>
-      <span>ZSA Navigator</span>
-      <span>Google Chrome</span>
-      <span>Slack</span>
-    </p>
-  </section>
-
-  <section class="section wrap privacy" aria-labelledby="private-heading">
-    <div class="section-head">
-      <span class="overline">Privacy</span>
-      <h2 id="private-heading">What stays on your Mac.</h2>
-      <p>Almost everything. Here is what does not, and when.</p>
-    </div>
-    <ul class="card list-card">
-      {
-        privacy.map((item) => (
-          <li>
-            <span class="list-icon">
-              <Icon name={item.icon} />
-            </span>
-            <div>
-              <h3>{item.title}</h3>
-              <p>{item.body}</p>
-            </div>
-          </li>
-        ))
-      }
-    </ul>
-  </section>
-
-  <section class="stage closing" id="download" aria-labelledby="download-heading">
-    <Wallpaper id="wp-closing" />
-    <div class="wrap closing-grid">
-      <div>
-        <span class="overline">Download</span>
-        <h2 id="download-heading">Get Rota.</h2>
-        <p class="lede">
-          Free. Voice mode is the one paid extra, and you can add it later.
-          {" "}<a href="/pricing/">See pricing</a>
-        </p>
-        <DownloadButton withVersion variant="large" label="Download Rota" />
-      </div>
-      <ol class="install">
+    <section class="home-section wrap lazy" aria-labelledby="how-heading">
+      <h2 id="how-heading" class="visually-hidden">How it works</h2>
+      <ol class="gesture">
         <li>
-          <span class="step">01</span>
-          <span>Open the disk image and drag Rota to Applications.</span>
+          <svg viewBox="29 13 242 184" aria-hidden="true">
+            <rect class="g-pad" x="30" y="30" width="240" height="150" rx="14"></rect>
+            <circle class="g-ring" cx="150" cy="105" r="46"></circle>
+            <circle class="g-ring" cx="150" cy="105" r="31"></circle>
+            <circle class="g-touch" cx="150" cy="105" r="16"></circle>
+          </svg>
+          <h3>Tap</h3>
+          <p>The wheel opens. You pick the tap, swipe or hotkey that does it.</p>
         </li>
         <li>
-          <span class="step">02</span>
-          <span>
-            Open Rota. It lives in your menu bar.
-            <span class="mini-menubar" aria-hidden="true">
-              <i></i><i></i><b><Icon name="bolt" /></b><i></i>
-            </span>
-          </span>
+          <svg viewBox="29 13 242 184" aria-hidden="true">
+            <g transform="translate(121 105) scale(.6)">
+              <circle class="disk" r="152" fill="#1f2023"></circle>
+              <g class="hud-face" set:html={hudMarkup({ wheel: "main", lit: 1 })} />
+            </g>
+            <path class="g-path on-hud" d="M121 105 160 66"></path>
+            <circle class="g-touch on-hud" cx="160" cy="66" r="12"></circle>
+          </svg>
+          <h3>Swipe</h3>
+          <p>Only the direction counts, so your hand learns it. Tiles stay where you put them.</p>
         </li>
         <li>
-          <span class="step">03</span>
-          <span>
-            Grant Accessibility when macOS asks.
-            <a href="/download/">Install steps and checksum</a>
-          </span>
+          <svg viewBox="29 13 242 184" aria-hidden="true">
+            <rect class="g-pad" x="30" y="30" width="240" height="150" rx="10"></rect>
+            <rect class="g-lift" x="42" y="42" width="106" height="126" rx="7"></rect>
+            <rect class="g-window" x="152" y="42" width="106" height="126" rx="7"></rect>
+          </svg>
+          <h3>Lift</h3>
+          <p>The app opens, the window tiles, the macro runs, or another wheel appears.</p>
         </li>
       </ol>
-    </div>
-  </section>
+    </section>
+
+    <section class="map-band lazy" aria-labelledby="map-heading">
+      <div class="wrap">
+        <div class="home-head">
+          <h2 id="map-heading">One wheel leads to the next.</h2>
+          <p>Swipe two fingers to move between wheels. These are built in; drag to look around, and add your own.</p>
+        </div>
+      </div>
+      <HudMap />
+    </section>
+
+    <section class="home-section wrap lazy" aria-labelledby="also-heading">
+      <h2 id="also-heading">When a swipe is not enough.</h2>
+      <dl class="also">
+        <div>
+          <dt>Type to search</dt>
+          <dd>Start typing while the wheel is open to find apps, folders, Chrome tabs, bookmarks and actions.</dd>
+        </div>
+        <div>
+          <dt>Hold for more</dt>
+          <dd>Keep your finger on a tile and its second set of choices fans out behind it.</dd>
+        </div>
+        <div>
+          <dt>Macros and hotkeys <kbd aria-label="Control Option W">⌃⌥W</kbd></dt>
+          <dd>Chain keystrokes and app launches, then run them from a tile, a gesture or a key.</dd>
+        </div>
+        <div>
+          <dt>Voice mode <span class="tag">Paid</span></dt>
+          <dd>Say what you want and pick from the best matches. It uses your own OpenAI or OpenRouter key. <a href="/pricing/">Pricing</a></dd>
+        </div>
+        <div>
+          <dt>Focus timer</dt>
+          <dd>Tap for 25 minutes, or swipe for anything from 5 to 60.</dd>
+        </div>
+        <div>
+          <dt>Ready for agents</dt>
+          <dd>Turn on the local MCP server and Claude Code can edit your tiles and bookmarks for you.</dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="home-section wrap lazy" aria-labelledby="settings-heading">
+      <div class="home-head">
+        <h2 id="settings-heading">Set it up your way.</h2>
+        <p>Choose the tiles, gestures and shortcuts for each HUD, app and profile. Click around: this copy changes nothing.</p>
+      </div>
+      <SettingsWindow />
+      <p class="works">Works with Apple trackpads and the ZSA Navigator.</p>
+    </section>
+
+    <section class="home-section wrap lazy" aria-labelledby="tour-heading">
+      <div class="home-head">
+        <h2 id="tour-heading">See it in a minute.</h2>
+        <p>Captions, no sound.</p>
+      </div>
+      <figure class="tour">
+        <video controls playsinline preload="none" data-poster="/rota-tour-poster.jpg" width="1280" height="800" aria-label="Rota tour, one minute">
+          <source src="/rota-tour.mp4" type="video/mp4" />
+          <a href="/rota-tour.mp4">Download the tour (MP4)</a>
+        </video>
+      </figure>
+    </section>
+
+    <section class="home-section wrap home-privacy lazy" aria-labelledby="private-heading">
+      <h2 id="private-heading">It stays on your Mac.</h2>
+      <dl>
+        <div>
+          <dt>Gestures, hotkeys, macros and wheels run locally</dt>
+          <dd>macOS asks you for Accessibility so Rota can read the trackpad, send your keystrokes and move windows. You can take it back in System Settings.</dd>
+        </div>
+        <div>
+          <dt>Cloud sync and voice are off until you set them up</dt>
+          <dd>Sync encrypts your settings before they leave. Voice sends audio to the provider you choose, with your key.</dd>
+        </div>
+        <div>
+          <dt>One update check a day</dt>
+          <dd>Rota downloads a small file from this site to see whether there is a new version.</dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="wrap get" id="download" aria-labelledby="download-heading">
+      <div>
+        <h2 id="download-heading">Get Rota.</h2>
+        <p class="lede">Free. Voice mode is the one paid extra.</p>
+        <DownloadButton withVersion variant="large" label="Download Rota" />
+      </div>
+      <ol>
+        <li><span>Open the disk image and drag Rota to Applications.</span></li>
+        <li><span>Open Rota. It lives in your menu bar.</span></li>
+        <li><span>Allow Accessibility when macOS asks. <a href="/download/">Install help</a></span></li>
+      </ol>
+    </section>
+  </div>
 </Layout>
+
+<script>
+  // Nothing below the hero loads until it is nearly in view, so the first
+  // paint shares the connection with as little as possible.
+  const near = (selector: string, run: (element: HTMLElement) => void) => {
+    const element = document.querySelector<HTMLElement>(selector);
+    if (!element) return;
+    new IntersectionObserver(
+      ([entry], observer) => {
+        if (!entry.isIntersecting) return;
+        observer.disconnect();
+        run(element);
+      },
+      { rootMargin: "600px" },
+    ).observe(element);
+  };
+  near("[data-map]", () => import("../scripts/hud-map"));
+  near("[data-settings]", () => import("../scripts/settings-window"));
+  near("[data-poster]", (video) => ((video as HTMLVideoElement).poster = video.dataset.poster!));
+</script>

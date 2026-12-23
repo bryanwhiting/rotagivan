@@ -29,6 +29,9 @@ and `--only-macro` times a three-chord macro without posting keys.
 | Settings window: Actions / General first render | 33 / 37 ms | 24 / 21 ms | Buttons, switch knobs and segmented knobs drew half-point blurred shadows, one offscreen pass each; they now draw an equivalent hairline. Remaining cost is card rasterization. |
 | Settings window: HUD page, no layers | 108 ms | 81 ms | Preview faces drop the material, drop shadow and per-label shadows; the navigator and side panes use a flat tint instead of a material over the opaque window. |
 | Settings window: HUD page, 12 layers | 360 ms | 173 ms | Each satellite face is one GPU raster (`drawingGroup`). Remaining cost is one full HUD layout per layer. |
+| Settings window: HUD page, 12 layers, later pass | 171 ms | 95 ms | Neighbouring HUDs share one light face; first render, optimized build, busy Mac. |
+| HUD: lift to action, p95 | 11–12 ms | 2–5 ms | The action is queued before the closing animation. |
+| HUD: CPU in the first 0.4 s after a tile change | 30 ms | 12.5 ms | The lens glides in one 120 ms animation, then stops. |
 | Settings window: Calibration tab (opened on demand) | 188 ms | 59 ms | The scope bar and calibration control show at once; the recognition cards lay out one frame later. |
 | Calibration pane alone, main-thread CPU until settled | 98 ms | 37 ms | Per-gesture controls live in a closed Advanced section and are not laid out until opened. |
 | Calibration millisecond sliders opened | 2,400 ms | 123 ms (whole Advanced section) | The sliders had a 1 ms `step`, and macOS lays out a tick mark per step (up to 700 each). Values are still rounded by the binding. |

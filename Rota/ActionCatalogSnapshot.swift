@@ -12,7 +12,7 @@ struct ActionCatalogInput {
 struct ActionCatalogValue {
     struct Entry {
         let row: ActionTableRow
-        let searchText: String
+        let text: ActionSearch.Text
     }
     let audit: HotkeyAudit
     let entries: [Entry]
@@ -34,18 +34,17 @@ struct ActionCatalogValue {
         }
         subgroups["All groups"] = Array(Set(rows.map(\.subgroup))).filter { !$0.isEmpty }.sorted()
         return Self(audit: audit, entries: rows.map { row in
-            Entry(row: row, searchText: [row.id, row.group, row.subgroup, row.name,
-                row.detail, row.keybindings, row.keywords].joined(separator: " "))
+            Entry(row: row, text: ActionSearch.Text(name: row.name, detail: [row.id, row.group, row.subgroup,
+                row.detail, row.keybindings, row.keywords].joined(separator: " ")))
         }, groups: groups, subgroups: subgroups)
     }
 
     func filtered(group: String, subgroup: String, search: String) -> [ActionTableRow] {
-        entries.compactMap { entry in
-            guard (group == "All groups" || entry.row.group == group),
-                  (subgroup == "All subgroups" || entry.row.subgroup == subgroup),
-                  search.isEmpty || entry.searchText.localizedCaseInsensitiveContains(search) else { return nil }
-            return entry.row
+        let scoped = entries.filter { entry in
+            (group == "All groups" || entry.row.group == group) &&
+                (subgroup == "All subgroups" || entry.row.subgroup == subgroup)
         }
+        return ActionSearch.ranked(scoped, query: search, text: \.text).map(\.row)
     }
 }
 

@@ -115,12 +115,52 @@ struct HotkeyOrganizerView: View {
     private var audit: HotkeyAudit {
         catalog.value?.audit ?? HotkeyAudit()
     }
-    private var reservedGlobalKeys: [RecordedShortcut] {
+    private var reservedGlobalKeys: [HotkeyAudit.Assignment] {
         // A background display snapshot must never weaken current assignment validation.
         HotkeyAudit(settings: store.settings, shortcuts: ShortcutConfiguration(keys), layerID: selectedLayer, device: device).assignments.filter {
             $0.enabled && $0.inputScope == "" && !$0.id.hasPrefix("Global bindings.binding.") &&
-            $0.id != migratingNamedHotkeyID.map { "dictionary.hotkey." + $0 }
-        }.compactMap(\.shortcut).filter(\.isPhysicalShortcut)
+            $0.id != migratingNamedHotkeyID.map { "dictionary.hotkey." + $0 } && $0.shortcut?.isPhysicalShortcut == true
+        }
+    }
+    private func bindingEditor(_ binding: ActionBinding) -> some View {
+        let reserved = reservedGlobalKeys
+        let owners = Dictionary(grouping: reserved, by: { $0.shortcut!.identity }).mapValues { rows in
+            ReservedHotkeyOwner(action: rows.map(\.action).joined(separator: " and "),
+                canReplace: rows.allSatisfy { HotkeyAudit.canUnassign($0.id) })
+        }
+        return BindingEditor(binding: binding, existing: store.settings.actionBindings ?? [], global: true,
+            reservedKeys: reserved.compactMap(\.shortcut), reservedOwners: owners, occupiedGestures: occupiedGestures,
+            title: "Assign hotkey or gesture", onReplace: { saveBinding($0, replacing: $1.id) },
+            onSave: { saveBinding($0) }, onCancel: { editingBinding = nil; migratingNamedHotkeyID = nil })
+    }
+    private func saveBinding(_ updated: ActionBinding, replacing replaced: UUID? = nil) {
+        var bindings = (store.settings.actionBindings ?? []).filter { $0.id != replaced }
+        if let index = bindings.firstIndex(where: { $0.id == updated.id }) { bindings[index] = updated }
+        else { bindings.append(updated) }
+        guard bindings.isValidBindings(global: true) else { return }
+        var settings = store.settings
+        // The editor saves over a reserved hotkey only after offering Replace.
+        if let key = updated.trigger.keyboard {
+            for row in reservedGlobalKeys where row.shortcut?.identity == key.identity {
+                HotkeyAudit.unassign(row.id, settings: &settings, disableActivation: keys.disableActivation)
+            }
+        }
+        if let id = migratingNamedHotkeyID,
+           let index = settings.hotkeyDictionary?.firstIndex(where: { $0.id == id }) {
+            settings.hotkeyDictionary?[index].activationShortcut = nil
+        }
+        settings.actionBindings = bindings
+        store.settings = settings
+        migratingNamedHotkeyID = nil
+        editingBinding = nil
+    }
+    private func unassign(_ assignmentID: String) {
+        var settings = store.settings
+        HotkeyAudit.unassign(assignmentID, settings: &settings, disableActivation: keys.disableActivation)
+        store.settings = settings
+    }
+    private func globalBinding(_ assignmentID: String) -> ActionBinding? {
+        HotkeyAudit.globalBindingID(assignmentID).flatMap { id in store.settings.actionBindings?.first { $0.id == id } }
     }
     private func textMatches(_ value: String) -> Bool { search.isEmpty || value.localizedCaseInsensitiveContains(search) }
     private func assignmentMatches(_ row: HotkeyAudit.Assignment) -> Bool {
@@ -254,24 +294,7 @@ struct HotkeyOrganizerView: View {
                 }, onCancel: { importingBookmarks = false }, capacityUnit: "bookmark left")
         }
         .sheet(item: $editingBinding) { binding in
-            BindingEditor(binding: binding, existing: store.settings.actionBindings ?? [], global: true,
-                reservedKeys: reservedGlobalKeys,
-                occupiedGestures: occupiedGestures,
-                title: "Assign hotkey or gesture", onSave: { updated in
-                    var bindings = store.settings.actionBindings ?? []
-                    if let index = bindings.firstIndex(where: { $0.id == updated.id }) { bindings[index] = updated }
-                    else { bindings.append(updated) }
-                    guard bindings.isValidBindings(global: true) else { return }
-                    var settings = store.settings
-                    if let id = migratingNamedHotkeyID,
-                       let index = settings.hotkeyDictionary?.firstIndex(where: { $0.id == id }) {
-                        settings.hotkeyDictionary?[index].activationShortcut = nil
-                    }
-                    settings.actionBindings = bindings
-                    store.settings = settings
-                    migratingNamedHotkeyID = nil
-                    editingBinding = nil
-                }, onCancel: { editingBinding = nil; migratingNamedHotkeyID = nil })
+            bindingEditor(binding)
         }
         .sheet(item: $editing) { value in
             NamedHotkeyEditor(entry: value, existing: store.settings.resolvedHotkeyDictionary,
@@ -325,6 +348,9 @@ struct HotkeyOrganizerView: View {
 
     private var addActionMenu: some View {
         RotaMenuButton("Add action", systemImage: "plus") {
+            // Any app, website or action: the editor's picker searches them all.
+            Button("Assign hotkey or gesture…") { assign(.tap(.none)) }
+            Divider()
             Button("Add keyboard action or macro") { beginNewAction() }
                 .disabled(store.settings.resolvedHotkeyDictionary.count >= 500)
             Button("Import macro pack…") { MacroPackImport.chooseAndImport(into: store) }
@@ -338,12 +364,9 @@ struct HotkeyOrganizerView: View {
                     }
                 }.disabled(store.settings.resolvedHotkeyDictionary.count >= 500)
             }
-            Button("Add application hotkey…") { chooseApplicationHotkey() }
             Button("Add application command…") { beginApplicationCommand() }
                 .disabled(store.settings.resolvedApplicationCommands.count >= 500)
                 .accessibilityIdentifier("application-command-add")
-            Button("Add assignment…") { assign(.hudLayer(nil)) }
-            Divider()
             Button("Add bookmarks…") { addingBookmarks = true }
                 .disabled(store.settings.resolvedWebsiteBookmarks.count >= StoredSettings.maximumWebsiteBookmarks)
                 .accessibilityIdentifier("bookmarks-add")
@@ -360,20 +383,8 @@ struct HotkeyOrganizerView: View {
         editing = NamedHotkey(name: "", shortcut: RecordedShortcut(keyCode: 64, modifiers: 0, keyLabel: "F17"))
     }
 
-    private func chooseApplicationHotkey() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.applicationBundle]
-        panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url,
-              let app = ExplorerApplicationCatalog.application(at: url) else { return }
-        migratingNamedHotkeyID = nil
-        editingBinding = ActionBinding(trigger: BindingTrigger(), action: .openApp(bundleID: app.bundleID, name: app.name))
-    }
-
     private func beginApplicationCommand(copying row: ActionTableRow? = nil) {
-        let rows = ActionTableRow.make(settings: store.settings, applications: voiceApps.applications, audit: audit)
-        let source = row ?? rows.first { !$0.subgroup.isEmpty && $0.subgroup == actionSubgroupFilter && $0.appBundleID != nil }
+        let source = row ?? catalog.value?.rows.first { !$0.subgroup.isEmpty && $0.subgroup == actionSubgroupFilter && $0.appBundleID != nil }
         let bundleID = source?.appBundleID ?? ""
         let appName = source?.subgroup ?? ""
         editingApplicationCommand = ApplicationCommand(bundleID: bundleID, appName: appName,
@@ -444,7 +455,6 @@ struct HotkeyOrganizerView: View {
                             .accessibilityLabel("Assign hotkey or gesture to \(row.name)")
                             .accessibilityIdentifier("assign-action-hotkey-\(row.id)")
                         RotaMenuButton("Manage \(row.name)", systemImage: "ellipsis", kind: .icon) {
-                            Button("Edit voice keywords…") { vocabularyRow = row }
                             if let id = row.customCommandID,
                                let command = store.settings.resolvedApplicationCommands.first(where: { $0.id == id }) {
                                 Button("Edit application command…") { editingApplicationCommand = command }
@@ -465,7 +475,6 @@ struct HotkeyOrganizerView: View {
                                     overrideRow = row
                                 }
                             }
-                            Button("Add keybinding or gesture…") { assign(row.action) }.disabled(row.isAppScoped)
                             ForEach((store.settings.actionBindings ?? []).filter { $0.action.identity == row.action.identity }) { binding in
                                 Button("Edit \(binding.trigger.title)…") { editingBinding = binding }
                                 Button("Remove \(binding.trigger.title)", role: .destructive) {
@@ -525,6 +534,12 @@ struct HotkeyOrganizerView: View {
                             Label(finding.title, systemImage: kind == .conflict ? "exclamationmark.triangle.fill" : kind == .override ? "arrow.triangle.branch" : "info.circle")
                                 .fontWeight(.medium).foregroundStyle(kind == .conflict ? Color.red : kind == .caution ? .orange : .primary)
                             Text(finding.detail).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            ForEach(audit.assignments.filter { finding.assignmentIDs.contains($0.id) }) { row in
+                                HStack(spacing: 10) {
+                                    Text(row.action).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                                    assignmentButtons(row)
+                                }
+                            }
                         }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
                     }
                 }
@@ -541,23 +556,37 @@ struct HotkeyOrganizerView: View {
     }
     private func assignments(_ audit: HotkeyAudit) -> some View {
         VStack(alignment: .leading, spacing: 10) {
+            let rows = audit.displayAssignments.filter { (showInactive || $0.enabled || $0.precedence.hasPrefix("Replaces")) && assignmentMatches($0) && (triggerFilter == "All" || triggerKind($0) == triggerFilter) }
             HStack {
                 RotaSegmented("Trigger", selection: $triggerFilter, options: ["All", "Swipes", "Taps", "Hotkeys"].map { RotaOption($0, value: $0) })
                     .accessibilityIdentifier("assignments-trigger-filter")
                 Toggle("Show inactive", isOn: $showInactive)
                 Spacer()
-                Text("\(audit.displayAssignments.filter { (showInactive || $0.enabled || $0.precedence.hasPrefix("Replaces")) && assignmentMatches($0) && (triggerFilter == "All" || triggerKind($0) == triggerFilter) }.count) matches")
+                Text("\(rows.count) matches")
                     .foregroundStyle(.secondary)
             }
             Text("Every gesture and hotkey on the selected layer and device, with the action it runs. Swipes include tap-then-swipe gestures such as “one-finger tap, swipe down”.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            let rows = audit.displayAssignments.filter { (showInactive || $0.enabled || $0.precedence.hasPrefix("Replaces")) && assignmentMatches($0) && (triggerFilter == "All" || triggerKind($0) == triggerFilter) }
             ForEach(Array(Set(rows.map(\.scope))).sorted(), id: \.self) { scope in
                 Text(scope).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 5)
                 VStack(spacing: 1) {
                     ForEach(rows.filter { $0.scope == scope }) { assignmentCard($0) }
                 }
             }
+        }
+    }
+
+    /// Change or free a hotkey where it is listed, when Rota can do it from here.
+    @ViewBuilder private func assignmentButtons(_ row: HotkeyAudit.Assignment) -> some View {
+        if let binding = globalBinding(row.id) {
+            Button("Edit…") { editingBinding = binding }.buttonStyle(.rotaLink)
+                .accessibilityLabel("Edit \(row.trigger), \(row.action)")
+        }
+        if HotkeyAudit.canUnassign(row.id) {
+            Button("Unassign") { unassign(row.id) }.buttonStyle(.rotaLink)
+                .help("Free \(row.trigger). The action itself is kept.")
+                .accessibilityLabel("Unassign \(row.trigger) from \(row.action)")
+                .accessibilityIdentifier("unassign-\(row.id)")
         }
     }
 
@@ -569,6 +598,7 @@ struct HotkeyOrganizerView: View {
                 Image(systemName: "arrow.right").foregroundStyle(.tertiary)
                 Text(row.action).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                 if !row.enabled { Text("Inactive").font(.caption).foregroundStyle(.secondary) }
+                assignmentButtons(row)
                 Button {
                     expandedAssignment = expandedAssignment == row.id ? nil : row.id
                 } label: {
@@ -589,36 +619,6 @@ struct HotkeyOrganizerView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 6))
             .help(row.trigger + " → " + row.action + " · " + row.scope)
-    }
-
-    private var globalBindings: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Global assignments").font(.headline)
-                Spacer()
-                Button {
-                    editingBinding = ActionBinding(trigger: BindingTrigger(), action: .hudLayer(nil))
-                } label: { Label("Add assignment", systemImage: "plus") }
-            }
-            Text("Keyboard shortcuts, taps, and swipes can run any action. HUD layers have their own assignments while open.")
-                .font(.caption).foregroundStyle(.secondary)
-            ForEach((store.settings.actionBindings ?? []).filter {
-                textMatches($0.trigger.title + " " + store.settings.resolvedHotkeyDictionary.title(for: $0.action)) &&
-                    (tapFilter == nil || $0.trigger.gesture == tapFilter) &&
-                    (searchShortcut == nil || $0.trigger.keyboard?.identity == searchShortcut?.identity)
-            }) { binding in
-                HStack(spacing: 10) {
-                    Text(binding.trigger.title).fontWeight(.medium).lineLimit(1).frame(width: 205, alignment: .leading)
-                    Image(systemName: "arrow.right").foregroundStyle(.tertiary)
-                    Text(store.settings.resolvedHotkeyDictionary.title(for: binding.action)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                    Button("Edit") { editingBinding = binding }
-                    Button {
-                        store.settings.actionBindings?.removeAll { $0.id == binding.id }
-                    } label: { Image(systemName: "trash") }.help("Remove assignment")
-                }.padding(8).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 6))
-            }
-            Divider().padding(.vertical, 6)
-        }
     }
 
     private func keyboard(_ audit: HotkeyAudit) -> some View {

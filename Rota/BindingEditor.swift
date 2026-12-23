@@ -10,6 +10,7 @@ struct BindingTriggerPicker: View {
     var title = "Trigger"
     var assignments: [ActionBinding] = []
     var occupiedGestures: [AppGestureTrigger: String] = [:]
+    var recordsOnAppear = false
 
     private func gestureLabel(_ gesture: AppGestureTrigger) -> String {
         let owner = assignments.first { $0.trigger.gesture == gesture }
@@ -19,7 +20,7 @@ struct BindingTriggerPicker: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            ShortcutRecorder(title: trigger.keyboard?.readableCombination ?? "Record shortcut…") { shortcut in
+            ShortcutRecorder(title: trigger.keyboard?.readableCombination ?? "Record shortcut…", recordsOnAppear: recordsOnAppear) { shortcut in
                 trigger = BindingTrigger(keyboard: shortcut)
             }
             .frame(minWidth: 145, minHeight: 27)
@@ -128,20 +129,49 @@ struct TileActionPicker<Icon: View>: View {
     }
 }
 
+/// Who already owns a hotkey outside the list being edited.
+struct ReservedHotkeyOwner {
+    let action: String
+    /// The host can take the hotkey away from its owner when it saves.
+    let canReplace: Bool
+}
+
 struct BindingEditor: View {
+    @Environment(\.hotkeyDictionary) private var dictionary
     @State var binding: ActionBinding
     let existing: [ActionBinding]
     var allowsGestures = true
     var global = false
     var reservedKeys: [RecordedShortcut] = []
+    /// Names for `reservedKeys`, by shortcut identity.
+    var reservedOwners: [String: ReservedHotkeyOwner] = [:]
     var occupiedGestures: [AppGestureTrigger: String] = [:]
     var title = "Assignment"
+    /// Moves an existing assignment onto another's trigger; the second value is
+    /// the one to remove. New assignments replace through `onSave` alone.
+    var onReplace: ((ActionBinding, ActionBinding) -> Void)? = nil
     let onSave: (ActionBinding) -> Void
     let onCancel: () -> Void
 
-    private var collision: Bool {
-        existing.contains { $0.id != binding.id && $0.trigger.identity == binding.trigger.identity } ||
-            binding.trigger.keyboard.map { key in reservedKeys.contains { $0.identity == key.identity } } == true
+    private var isNew: Bool { !existing.contains { $0.id == binding.id } }
+    private var owner: ActionBinding? {
+        guard binding.trigger.isValid else { return nil }
+        return existing.first { $0.id != binding.id && $0.trigger.identity == binding.trigger.identity }
+    }
+    private var reservedOwner: ReservedHotkeyOwner? {
+        guard let key = binding.trigger.keyboard, reservedKeys.contains(where: { $0.identity == key.identity }) else { return nil }
+        return reservedOwners[key.identity] ?? ReservedHotkeyOwner(action: "another action", canReplace: false)
+    }
+    private var replaces: Bool { owner != nil || reservedOwner != nil }
+    private var canReplace: Bool {
+        (owner == nil || isNew || onReplace != nil) && reservedOwner?.canReplace != false
+    }
+    /// Names the owner and says how to resolve the clash, or nil without one.
+    var conflictMessage: String? {
+        guard replaces else { return nil }
+        let names = [owner.map { dictionary.title(for: $0.action) }, reservedOwner?.action].compactMap { $0 }
+        return "\(binding.trigger.title) already runs \(names.joined(separator: " and ")). " +
+            (canReplace ? "Replace it, or choose another trigger." : "Choose another trigger.")
     }
     private var validKey: Bool {
         guard let key = binding.trigger.keyboard else { return true }
@@ -158,18 +188,22 @@ struct BindingEditor: View {
             HStack(spacing: 12) {
                 Text("When").frame(width: 46, alignment: .leading)
                 BindingTriggerPicker(trigger: $binding.trigger, allowsGestures: allowsGestures,
-                    assignments: existing.filter { $0.id != binding.id }, occupiedGestures: occupiedGestures)
+                    assignments: existing.filter { $0.id != binding.id }, occupiedGestures: occupiedGestures,
+                    recordsOnAppear: binding.trigger == BindingTrigger())
             }
             HStack(spacing: 12) {
                 Text("Run").frame(width: 46, alignment: .leading)
                 VStack(alignment: .leading, spacing: 6) {
                     BindingActionPicker(action: $binding.action).frame(maxWidth: .infinity)
-                    Text(binding.action.description).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if binding.action.isValid {
+                        Text(binding.action.description).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
-            if collision {
-                Label("This trigger already has an action in this layer.", systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption).foregroundStyle(.orange)
+            if let conflictMessage {
+                Label(conflictMessage, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("binding-conflict")
             } else if !validKey {
                 Label(global ? "Use a modifier with letter and number keys. Escape is reserved." :
                     "Escape and bare E/S are reserved while the HUD is open.", systemImage: "exclamationmark.triangle.fill")
@@ -183,13 +217,22 @@ struct BindingEditor: View {
             HStack {
                 Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Save") { saveDraft() }
+                Button(replaces && canReplace ? "Replace" : "Save") { saveDraft() }
                     .keyboardShortcut(.defaultAction).buttonStyle(.rotaPrimary)
-                    .disabled(!binding.trigger.isValid || !binding.action.isValid || collision || !validKey)
+                    .disabled(!binding.isValid || !validKey || (replaces && !canReplace))
+                    .accessibilityIdentifier("binding-save")
             }
         }
         .padding(22).frame(width: 570)
     }
 
-    func saveDraft() { onSave(binding) }
+    func saveDraft() {
+        guard let owner else { onSave(binding); return }
+        if isNew {
+            // Taking over the owner's record replaces it in every host's save path.
+            var replacement = binding
+            replacement.id = owner.id
+            onSave(replacement)
+        } else { onReplace?(binding, owner) }
+    }
 }

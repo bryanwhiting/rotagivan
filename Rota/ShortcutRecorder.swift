@@ -173,6 +173,8 @@ struct TapActionEditor: View {
 
 struct ShortcutRecorder: NSViewRepresentable {
     var title: String
+    /// Listen as soon as the control appears, so an empty trigger needs no click.
+    var recordsOnAppear = false
     var onRecord: (RecordedShortcut) -> Void
 
     func makeNSView(context: Context) -> RecordingButton {
@@ -182,6 +184,8 @@ struct ShortcutRecorder: NSViewRepresentable {
         button.target = button
         button.action = #selector(RecordingButton.beginRecording)
         button.setAccessibilityLabel("Record keyboard shortcut")
+        // Recording swallows keys, including VoiceOver's own navigation.
+        button.recordsOnAppear = recordsOnAppear && !NSWorkspace.shared.isVoiceOverEnabled
         button.toolTip = "Click, then press a key combination. Escape cancels."
         return button
     }
@@ -205,9 +209,21 @@ final class RecordingButton: NSButton {
     var idleTitle = "Record shortcut…"
     var onRecord: ((RecordedShortcut) -> Void)?
     private(set) var recording = false
+    var recordsOnAppear = false
     private var resignObserver: NSObjectProtocol?
     private var keyMonitor: Any?
     override var acceptsFirstResponder: Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard recordsOnAppear, window != nil else { return }
+        recordsOnAppear = false
+        // The sheet picks its own first responder while it is presented.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self, self.window != nil, !self.recording else { return }
+            self.beginRecording()
+        }
+    }
 
     @objc func beginRecording() {
         if recording { stopRecording(); return }

@@ -102,6 +102,31 @@ import Foundation
         let mouseRow = unifiedAudit.assignments.first { $0.id == "mouse.0" }!
         precondition(mouseRow.trigger == mouseRow.shortcut?.readableCombination && mouseRow.action == "Single click",
             "Keyboard input rows consistently show trigger → action, never the inverse")
+        // Resolving a clash frees the hotkey and keeps what it ran.
+        var clash = StoredSettings()
+        clash.hotkeyDictionary = [named]
+        let bound = ActionBinding(trigger: BindingTrigger(keyboard: trigger), action: .command(.lockScreen))
+        clash.actionBindings = [bound]
+        clash.appExplorer = AppExplorerSettings(holdLayers: [ExplorerHoldLayer(name: "Work", holdShortcut: nil, launchShortcut: trigger)])
+        func conflict() -> HotkeyAudit.Finding? {
+            HotkeyAudit(settings: clash, shortcuts: ShortcutConfiguration(precision: ProfileShortcut()), layerID: 1, device: .navigator)
+                .findings.first { $0.id.hasPrefix("conflict.") }
+        }
+        let owners = conflict()!
+        precondition(owners.assignmentIDs.count == 3 && owners.assignmentIDs.allSatisfy(HotkeyAudit.canUnassign))
+        precondition(owners.detail.contains("Capture selection") && owners.detail.contains("Work"), "A conflict names its actions, not the same keys twice")
+        var disabled: [UInt32] = []
+        for id in owners.assignmentIDs where HotkeyAudit.globalBindingID(id) == nil {
+            HotkeyAudit.unassign(id, settings: &clash) { disabled.append($0) }
+        }
+        precondition(conflict() == nil && clash.actionBindings == [bound])
+        precondition(clash.hotkeyDictionary?.first?.name == named.name && clash.hotkeyDictionary?.first?.activationShortcut == nil)
+        precondition(clash.appExplorer?.holdLayers?.first?.name == "Work" && clash.appExplorer?.holdLayers?.first?.launchShortcut == nil)
+        HotkeyAudit.unassign("activation.2", settings: &clash) { disabled.append($0) }
+        precondition(disabled == [2])
+        HotkeyAudit.unassign("Global bindings.binding." + bound.id.uuidString, settings: &clash) { _ in }
+        precondition(clash.actionBindings == [])
+        precondition(!HotkeyAudit.canUnassign("mouse.0") && !HotkeyAudit.canUnassign("HUD.binding." + bound.id.uuidString))
         print("Hotkey organizer passed: global action triggers, tap inventory, dictionary identity/labels, inheritance/device scope, conflicts vs reuse, app precedence, nested HUDs and persistence")
     }
 }

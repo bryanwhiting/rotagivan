@@ -34,13 +34,18 @@ import Foundation
         let value = ActionCatalogValue.build(source)
         let legacy = ActionTableRow.make(settings: settings, applications: apps, audit: value.audit)
         precondition(value.rows.map(\.id) == legacy.map(\.id))
-        for query in ["", "SLACK", "café", "cafe", "launch", "Option+Space", "does not exist"] {
+        for query in ["", "SLACK", "café", "launch", "Option+Space", "does not exist"] {
             let expected = legacy.filter { row in
                 query.isEmpty || [row.id, row.group, row.subgroup, row.name, row.detail, row.keybindings, row.keywords]
                     .joined(separator: " ").localizedCaseInsensitiveContains(query)
             }
-            precondition(value.filtered(group: "All groups", subgroup: "All subgroups", search: query).map(\.id) == expected.map(\.id))
+            precondition(value.filtered(group: "All groups", subgroup: "All subgroups", search: query).map(\.id).sorted() == expected.map(\.id).sorted())
         }
+        func found(_ query: String) -> [String] { value.filtered(group: "All groups", subgroup: "All subgroups", search: query).map(\.name) }
+        precondition(found("") == legacy.map(\.name), "No search keeps the table order")
+        precondition(found("cafe").contains("Café Slack") && found("slack cafe").contains("Café Slack"),
+            "Accents and word order must not matter")
+        precondition(found("lock screen").first == "Lock Screen", "The best name match leads")
         precondition(value.filtered(group: "Applications", subgroup: "Café Slack", search: "").count == 1)
         let gate = BuildGate()
         let model = ActionCatalogSnapshot(build: { await gate.build($0) })

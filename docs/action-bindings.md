@@ -7,7 +7,7 @@ An action describes what to do. A trigger describes the input that invokes it.
 
 - `BindingTriggerPicker` chooses a keyboard chord, tap rhythm, tap-and-swipe, or plain two-finger horizontal swipe.
 - `BindingActionPicker` chooses a keystroke, saved action/macro, application, URL, HUD destination, Mac/window command, media command, or pointer action.
-- `BindingEditor` combines those controls and checks same-scope collisions.
+- `BindingEditor` combines those controls, names the owner of a taken trigger and offers to replace it. A new assignment starts by recording a shortcut.
 - `NamedHotkeyEditor` edits reusable output sequences. Input assignment opens `BindingEditor`; output keystrokes remain physical keyboard events.
 - HUD layer bindings are independent of tiles. An empty Default, alternate, nested, or Window Manager layer can own assignments.
 

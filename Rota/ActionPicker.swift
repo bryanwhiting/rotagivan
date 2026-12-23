@@ -55,11 +55,19 @@ struct ActionPickerItem: Identifiable {
     let category: ActionPickerCategory
     let title: String
     let detail: String
-    var applicationURL: URL? = nil
+    let applicationURL: URL?
     /// A generated HUD (Recent Apps, Chrome tabs…) offered to tile editors only;
     /// `action` is a placeholder for these rows.
-    var builtIn: ExplorerReservedGroup? = nil
-    var id: String { builtIn.map { "builtin:" + $0.rawValue } ?? action.identity }
+    let builtIn: ExplorerReservedGroup?
+    /// Stored: an action's identity is encoded JSON, too slow to rebuild per row lookup.
+    let id: String
+
+    init(action: BindingAction, category: ActionPickerCategory, title: String, detail: String,
+         applicationURL: URL? = nil, builtIn: ExplorerReservedGroup? = nil, identity: String? = nil) {
+        self.action = action; self.category = category; self.title = title; self.detail = detail
+        self.applicationURL = applicationURL; self.builtIn = builtIn
+        id = builtIn.map { "builtin:" + $0.rawValue } ?? identity ?? action.identity
+    }
     var symbol: String { builtIn?.symbol ?? action.pickerSymbol }
 }
 
@@ -114,9 +122,10 @@ enum ActionPickerCatalog {
         var items: [ActionPickerItem] = []
         var seen = Set<String>()
         func add(_ action: BindingAction, _ category: ActionPickerCategory, detail: String? = nil, applicationURL: URL? = nil) {
-            guard action.isValid, seen.insert(action.identity).inserted else { return }
+            let identity = action.identity
+            guard action.isValid, seen.insert(identity).inserted else { return }
             items.append(ActionPickerItem(action: action, category: category,
-                title: dictionary.title(for: action), detail: detail ?? action.description, applicationURL: applicationURL))
+                title: dictionary.title(for: action), detail: detail ?? action.description, applicationURL: applicationURL, identity: identity))
         }
         CommonMacShortcut.all.forEach { add($0.action, .shortcuts, detail: $0.detail) }
         dictionary.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -163,22 +172,74 @@ enum ActionPickerCatalog {
     }
 
     static func search(_ items: [ActionPickerItem], query: String, category: ActionPickerCategory) -> [ActionPickerItem] {
-        let tokens = query.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-            .split(whereSeparator: \.isWhitespace)
-        return items.filter { item in
-            guard category == .all || item.category == category else { return false }
-            let text = (item.title + " " + item.detail + " " + item.category.rawValue)
-                .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-            return tokens.allSatisfy { text.contains($0) }
-        }.sorted {
-            let a = $0.title.localizedStandardContains(query), b = $1.title.localizedStandardContains(query)
-            if a != b { return a }
-            return $0.title.localizedStandardCompare($1.title) == .orderedAscending
+        ActionPickerIndex(items).search(query, category: category)
+    }
+
+    /// A typed address is an action too, so opening a website needs no separate form.
+    static func website(_ query: String) -> (item: ActionPickerItem, explicit: Bool)? {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let explicit = AppExplorerFavorite.webURL(text) != nil
+        let address = explicit ? text : "https://" + text
+        if !explicit {
+            guard let host = AppExplorerFavorite.webURL(address)?.host else { return nil }
+            let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+            guard labels.count > 1, labels.allSatisfy({ !$0.isEmpty }),
+                  let domain = labels.last, domain.count > 1, domain.allSatisfy(\.isLetter) else { return nil }
         }
+        let action = BindingAction.openURL(address)
+        guard action.isValid else { return nil }
+        return (ActionPickerItem(action: action, category: .all, title: "Open " + address, detail: action.description), explicit)
     }
 }
 
-/// A draft-only picker. Browsing never executes actions or changes assignments.
+/// Search text folded once and rows sorted once, so a keystroke only ranks.
+struct ActionPickerIndex {
+    private let entries: [(item: ActionPickerItem, text: ActionSearch.Text)]
+    init(_ items: [ActionPickerItem] = []) {
+        entries = items.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }.map { item in
+            // People type "slack", not "open slack".
+            let name = [.openApp, .macro].contains(item.action.kind) ? item.action.name : nil
+            return (item, ActionSearch.Text(name: item.title, aliases: name.map { [$0] } ?? [],
+                detail: item.detail + " " + item.category.rawValue))
+        }
+    }
+    func search(_ query: String, category: ActionPickerCategory) -> [ActionPickerItem] {
+        let scoped = category == .all ? entries : entries.filter { $0.item.category == category }
+        let matches = ActionSearch.ranked(scoped, query: query, text: \.text).map(\.item)
+        guard category == .all, let site = ActionPickerCatalog.website(query) else { return matches }
+        return site.explicit ? [site.item] + matches : matches + [site.item]
+    }
+}
+
+/// Reuses the index while the catalog is unchanged and the rows while the query
+/// is. The picker reads its results many times per update.
+@MainActor private final class ActionPickerResults {
+    struct Source: Equatable {
+        let dictionary: [NamedHotkey], layers: [ExplorerHoldLayer], destinations: [String]
+        let applications: [ExplorerApplication]
+        let allowPointer: Bool, builtInHUDs: Bool
+    }
+    private var source: Source?
+    private var index = ActionPickerIndex()
+    private var last: (query: String, category: ActionPickerCategory, items: [ActionPickerItem])?
+
+    func items(for source: Source, destinations: [HUDActionDestination], query: String,
+               category: ActionPickerCategory) -> [ActionPickerItem] {
+        if source != self.source {
+            index = ActionPickerIndex(ActionPickerCatalog.make(dictionary: source.dictionary, layers: source.layers,
+                destinations: destinations, applications: source.applications, allowPointer: source.allowPointer,
+                builtInHUDs: source.builtInHUDs))
+            self.source = source; last = nil
+        }
+        if let last, last.query == query, last.category == category { return last.items }
+        let items = index.search(query, category: category)
+        last = (query, category, items)
+        return items
+    }
+}
+
+/// Search, then click a result or press Return to pick it. Browsing never
+/// executes actions or changes assignments.
 struct ActionPickerModal: View {
     let current: BindingAction
     let dictionary: [NamedHotkey]
@@ -195,7 +256,10 @@ struct ActionPickerModal: View {
     @State private var loadingApps = true
     @State private var query = ""
     @State private var category = ActionPickerCategory.all
+    @State private var catalog = ActionPickerResults()
     @State private var selectedID: String?
+    /// Arrow keys were used since the last search, so late results keep the selection.
+    @State private var movedSelection = false
     @State private var custom: String?
     @State private var draft: BindingAction?
     @State private var url = "https://"
@@ -225,12 +289,12 @@ struct ActionPickerModal: View {
         custom = "Website"
     }
 
-    private var items: [ActionPickerItem] {
-        ActionPickerCatalog.make(dictionary: liveDictionary, layers: layers, destinations: destinations,
-            applications: loadApplications == nil ? applicationIndex.applications : applications, allowPointer: allowPointerActions,
-            builtInHUDs: onSelectBuiltIn != nil)
+    private var results: [ActionPickerItem] {
+        catalog.items(for: .init(dictionary: liveDictionary, layers: layers, destinations: destinations.map { $0.id + $0.title },
+            applications: loadApplications == nil ? applicationIndex.applications : applications,
+            allowPointer: allowPointerActions, builtInHUDs: onSelectBuiltIn != nil),
+            destinations: destinations, query: query, category: category)
     }
-    private var results: [ActionPickerItem] { ActionPickerCatalog.search(items, query: query, category: category) }
     private var selectedItem: ActionPickerItem? { custom == nil ? results.first { $0.id == selectedID } : nil }
     private var selectedBuiltIn: ExplorerReservedGroup? { selectedItem?.builtIn }
     private var selected: BindingAction? {
@@ -324,26 +388,20 @@ struct ActionPickerModal: View {
                             VStack(spacing: 10) {
                                 Image(systemName: "magnifyingglass").font(.system(size: 28)).foregroundStyle(.tertiary)
                                 Text("No matching actions").font(.headline)
-                                Text("Try another search or choose a different category.").font(.caption).foregroundStyle(.secondary)
-                                Button("Search all actions") { category = .all; query = ""; selectFirst() }
+                                Text(category == .all ? "Try fewer letters, or add your own on the left." : "Nothing in \(category.rawValue).").font(.caption).foregroundStyle(.secondary)
+                                if category != .all {
+                                    Button("Search all actions") { category = .all; selectFirst() }
+                                }
                             }.frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
                             ScrollViewReader { scroll in
-                            List(selection: $selectedID) {
-                                ForEach(results) { item in
-                                    HStack(spacing: 12) {
-                                        ActionPickerItemIcon(item: item)
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(item.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                                            Text(item.detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
-                                        }
-                                        Spacer(minLength: 0)
-                                    }.padding(.vertical, 5).tag(item.id).id(item.id)
-                                        .accessibilityElement(children: .combine)
-                                }
-                            }.listStyle(.inset).accessibilityIdentifier("action-picker-results")
-                                .onChange(of: selectedID) { _, id in if let id { scroll.scrollTo(id) } }
-                                .onAppear { if let selectedID { scroll.scrollTo(selectedID) } }
+                                ScrollView {
+                                    // Not a List: diffing a native table took longer than the search.
+                                    LazyVStack(spacing: 2) { ForEach(results) { row($0) } }
+                                        .padding(.horizontal, 10).padding(.bottom, 8)
+                                }.accessibilityIdentifier("action-picker-results")
+                                    .onChange(of: selectedID) { _, id in if let id { scroll.scrollTo(id) } }
+                                    .onAppear { if let selectedID { scroll.scrollTo(selectedID) } }
                             }
                         }
                     }
@@ -352,9 +410,9 @@ struct ActionPickerModal: View {
             Divider()
             HStack(spacing: 14) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(selectedBuiltIn?.title ?? selected.map { dictionary.title(for: $0) } ?? "Select an action")
+                    Text(selectedBuiltIn?.title ?? selected.map { liveDictionary.title(for: $0) } ?? "Select an action")
                         .font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                    Text(selectedBuiltIn?.summary ?? selected?.description ?? "Nothing changes until you choose Use action.")
+                    Text(selectedBuiltIn?.summary ?? selected?.description ?? "Click an action, or press Return.")
                         .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)
@@ -381,7 +439,8 @@ struct ActionPickerModal: View {
         }
         .onChange(of: query) { _, _ in
             custom = nil; draft = nil
-            if !results.contains(where: { $0.id == selectedID }) { selectFirst() }
+            // Return always picks the best match; clearing the search keeps the selection.
+            if !query.isEmpty || selectedItem == nil { selectFirst() }
         }
         .task {
             if let loader = loadApplications {
@@ -393,8 +452,26 @@ struct ActionPickerModal: View {
             }
             guard !Task.isCancelled else { return }
             loadingApps = false
-            if selectedID == nil { selectFirst() }
+            if selectedItem == nil || (!query.isEmpty && !movedSelection) { selectFirst() }
         }
+    }
+
+    private func row(_ item: ActionPickerItem) -> some View {
+        let isSelected = item.id == selectedID
+        return Button { choose(item) } label: {
+            HStack(spacing: 12) {
+                ActionPickerItemIcon(item: item)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    Text(item.detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer(minLength: 0)
+            }.padding(.vertical, 6).padding(.horizontal, 8)
+                .background(isSelected ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).id(item.id)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func browseApplication() {
@@ -405,9 +482,9 @@ struct ActionPickerModal: View {
         panel.begin { response in
             guard response == .OK, let url = panel.url,
                   let app = ExplorerApplicationCatalog.application(at: url) else { return }
-            if !applications.contains(where: { $0.bundleID == app.bundleID }) { applications.append(app) }
-            custom = nil; draft = nil; category = .apps; query = app.name
-            selectedID = BindingAction.openApp(bundleID: app.bundleID, name: app.name).identity
+            // Remember where it is: apps outside the scanned folders are not in the index.
+            ExplorerApplicationCatalog.remember(app)
+            onSelect(.openApp(bundleID: app.bundleID, name: app.name))
         }
     }
 
@@ -424,11 +501,15 @@ struct ActionPickerModal: View {
         guard custom == nil, !results.isEmpty else { return }
         let index = results.firstIndex { $0.id == selectedID } ?? 0
         selectedID = results[max(0, min(index + delta, results.count - 1))].id
+        movedSelection = true
     }
 
-    private func selectFirst() { selectedID = results.first?.id }
+    private func selectFirst() { selectedID = results.first?.id; movedSelection = false }
+    private func choose(_ item: ActionPickerItem) {
+        if let group = item.builtIn { onSelectBuiltIn?(group) } else { onSelect(item.action) }
+    }
     private func confirm() {
-        if let group = selectedBuiltIn { onSelectBuiltIn?(group); return }
+        if let selectedItem { choose(selectedItem); return }
         if let selected, selected.isValid { onSelect(selected) }
     }
 
@@ -460,20 +541,24 @@ struct ActionPickerModal: View {
 
 /// NSTextField's field editor consumes arrows before SwiftUI move commands.
 /// Handle those commands at the delegate so search and list share one selection.
-private struct ActionPickerSearchField: NSViewRepresentable {
+struct ActionPickerSearchField: NSViewRepresentable {
     @Binding var query: String
+    var prompt = "Search actions, apps, macros or a web address"
+    var identifier = "action-picker-search"
+    var bezeled = false
     let move: (Int) -> Void
     let confirm: () -> Void
     let cancel: () -> Void
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSTextField {
         let field = NSTextField()
-        field.placeholderString = "Search actions, apps, macros…"
-        field.isBezeled = false; field.drawsBackground = false; field.focusRingType = .none
+        field.placeholderString = prompt
+        field.isBezeled = bezeled; field.drawsBackground = bezeled
+        if bezeled { field.bezelStyle = .roundedBezel } else { field.focusRingType = .none }
         field.font = .systemFont(ofSize: 13)
         field.delegate = context.coordinator
-        field.setAccessibilityIdentifier("action-picker-search")
-        field.setAccessibilityLabel("Search actions, apps, macros")
+        field.setAccessibilityIdentifier(identifier)
+        field.setAccessibilityLabel(prompt)
         DispatchQueue.main.async { field.window?.makeFirstResponder(field) }
         return field
     }
@@ -494,6 +579,8 @@ private struct ActionPickerSearchField: NSViewRepresentable {
             switch selector {
             case #selector(NSResponder.moveDown(_:)): parent.move(1)
             case #selector(NSResponder.moveUp(_:)): parent.move(-1)
+            case #selector(NSResponder.scrollPageDown(_:)), #selector(NSResponder.pageDown(_:)): parent.move(8)
+            case #selector(NSResponder.scrollPageUp(_:)), #selector(NSResponder.pageUp(_:)): parent.move(-8)
             case #selector(NSResponder.insertNewline(_:)): parent.confirm()
             case #selector(NSResponder.cancelOperation(_:)): parent.cancel()
             default: return false

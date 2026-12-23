@@ -52,7 +52,7 @@ import SwiftUI
             host.layoutSubtreeIfNeeded()
             check(host)
             if let directory = CommandLine.arguments.dropFirst().first,
-               ["Voice mode", "Actions", "Sync & backup"].contains(section),
+               ["Voice mode", "Actions", "Sync & backup", "General", "Devices", "Pointer & scrolling"].contains(section),
                let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
                 host.cacheDisplay(in: host.bounds, to: bitmap)
                 let destination = URL(fileURLWithPath: directory).appendingPathComponent("release-\(section)-\(Int(width))x\(Int(height)).png")
@@ -156,7 +156,85 @@ import SwiftUI
             precondition(ShortcutSettings.shared.additional == shortcutsBefore && ShortcutSettings.shared.profileActions == actionShortcutsBefore,
                 "Saved profile activation and action shortcuts must remain intact")
         }
+        // Settings search: matching, and a jump that lands on the control itself.
+        func titles(_ query: String) -> [String] { SettingsDestination.search(query).map(\.title) }
+        precondition(titles("").isEmpty && titles("  ").isEmpty && titles("zzzz").isEmpty)
+        precondition(titles("launch").first == "Launch at login" && titles("STARTUP") == ["Launch at login"],
+            "Titles and keywords match without case")
+        precondition(titles("scroll invert") == ["Invert scrolling"], "Every word must match, in any order")
+        precondition(titles("mcp").first == "Agents (MCP)" && titles("yaml") == ["Export or import settings"])
+        precondition(titles("share tap").first == "Share tap and swipe actions across devices")
+        precondition(Set(SettingsDestination.all.map(\.id)).count == SettingsDestination.all.count, "Result ids must be unique")
+        let source = try String(contentsOfFile: "Rota/ContentView.swift", encoding: .utf8)
+        for item in SettingsDestination.all {
+            if let anchor = item.anchor {
+                precondition(source.contains(".settingsAnchor(\"\(anchor)\")"), "\(item.title) points at a missing control")
+            } else {
+                precondition(item.hudFocus != nil || item.section == .actions, "\(item.title) has nowhere to jump")
+            }
+        }
+        precondition(SettingsSection.allCases.map(\.rawValue) == ["Devices", "HUD", "Actions", "Voice mode",
+            "Pointer & scrolling", "General", "Sync & backup"], "⌘1…⌘7 follow this order")
+
+        defaults.set(true, forKey: "settings.sidebarCollapsed")
+        render("Devices", width: 1160, height: 740) { host in
+            let window = host.window!
+            @MainActor func key(_ code: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = []) {
+                let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+                if !flags.contains(.command) || !window.performKeyEquivalent(with: event) { window.sendEvent(event) }
+                settle()
+            }
+            @MainActor func search(_ text: String) {
+                key(3, "f", .command)
+                guard let editor = window.firstResponder as? NSTextView else {
+                    preconditionFailure("⌘F must focus the search field, got \(String(describing: window.firstResponder))")
+                }
+                editor.insertText(text, replacementRange: editor.selectedRange()); settle()
+            }
+            @MainActor func title() -> String? {
+                SettingsSection.allCases.map(\.rawValue).first {
+                    find("settings-section-\($0)", in: host)?.isAccessibilitySelected?() == true
+                }
+            }
+            @MainActor func visible(_ identifier: String) -> Bool {
+                guard let element = find(identifier, in: host) else { return false }
+                return window.convertToScreen(host.convert(host.bounds, to: nil)).contains(element.accessibilityFrame?() ?? .zero)
+            }
+            precondition(find("settings-search", in: host) == nil, "The icon rail shows only the search button")
+            precondition(find("share-tap-actions", in: host) == nil, "Tap sharing has one home, under HUD › Default taps")
+            search("uninstall")
+            precondition(find("settings-search-result-General/Uninstall Rota", in: host) != nil)
+            key(36, "\r"); settle()
+            precondition(title() == "General", "Return opens the first result, got \(String(describing: title()))")
+            precondition(visible("uninstall-rota"), "The jump must scroll the control into view")
+            precondition(find("settings-search", in: host) == nil && defaults.bool(forKey: "settings.sidebarCollapsed"),
+                "Searching from the icon rail returns to it")
+            key(18, "1", .command); key(22, "6", .command)
+            precondition(title() == "General" && !visible("uninstall-rota"), "Ordinary navigation starts a page at its top")
+            search("tap")
+            let second = SettingsDestination.search("tap")[1]
+            key(125, String(UnicodeScalar(NSDownArrowFunctionKey)!)); key(36, "\r"); settle()
+            precondition(title() == second.section.rawValue, "Down arrow selects the next result")
+            search("default taps"); key(36, "\r"); settle()
+            precondition(title() == "HUD" && find("default-tap-settings", in: host) != nil
+                && find("share-tap-actions", in: host) != nil, "HUD results open their pane")
+            search("calibration"); key(36, "\r"); settle()
+            precondition(find("tap-calibration", in: host) != nil, "A second HUD result switches panes in place")
+            search("nothing like this")
+            precondition(find("settings-search-empty", in: host) != nil)
+            key(53, "\u{1b}")
+            precondition(find("settings-search", in: host) == nil && title() == "HUD", "Escape cancels without navigating")
+        }
+        defaults.set(false, forKey: "settings.sidebarCollapsed")
+
+        // The trigger is still as wide as its widest choice.
+        func width(_ options: [String], fill: Bool = false) -> CGFloat {
+            NSHostingView(rootView: RotaSelect("Key", selection: .constant("A"), options: options.map { RotaOption($0, value: $0) }, fill: fill)).fittingSize.width
+        }
+        precondition(width(["A", "A much longer choice"]) > width(["A", "B"]) + 60, "Changing the choice must not resize the trigger")
         precondition(hid.calibrationSession == nil)
-        print("Release settings native UI passed: Voice controls, calibration and overrides routes, pointer-layer editor removal, legacy navigation, and preserved pointer settings/profiles/shortcuts. No microphone, live input, or sync started.")
+        print("Release settings native UI passed: Voice controls, calibration and overrides routes, pointer-layer editor removal, legacy navigation, settings search, and preserved pointer settings/profiles/shortcuts. No microphone, live input, or sync started.")
     }
 }

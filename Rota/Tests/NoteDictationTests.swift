@@ -88,6 +88,11 @@ private final class NoteCloudFixture: VoiceCloudServing {
         await noteEventually { service.phase == .failed && !pipeline.occupied }
         precondition(service.transcript.isEmpty, "Response-boundary deadline rejects delayed results without timer delivery")
         timers.drain(); for _ in 0..<20 { await Task.yield() }
+        let missing = NoteDictationSession(microphone: NoteMicrophoneFixture(), admission: VoiceMicrophoneAdmission(),
+            pipelineAdmission: VoicePipelineAdmission(), makeCloud: { throw VoiceError.message(OpenRouterCredential.missingKey) },
+            requestPermission: { true })
+        missing.start(); await noteEventually { missing.phase == .failed }
+        precondition(missing.message == OpenRouterCredential.missingKey, "A missing key must be named")
         // Drop the service in the same actor turn that enqueues transcription,
         // before its weak-self task can enter. The shared lease must still drain.
         let droppedMic = NoteMicrophoneFixture(), droppedCloud = NoteCloudFixture()

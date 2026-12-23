@@ -84,7 +84,7 @@ import AVFoundation
                 self.arm(.seconds(12), token: token) { $0.stop() }
             } catch {
                 guard self.generation == token, !Task.isCancelled else { return }
-                self.fail("Could not prepare note dictation. Check your OpenRouter key or type the note.")
+                self.fail(VoiceError.describe(error, fallback: "Could not prepare note dictation. Retry or type the note."))
             }
         }
     }
@@ -95,7 +95,8 @@ import AVFoundation
         microphone.stop(); releaseMicrophone(token)
         let (pcm, _, failed) = microphone.buffer.snapshot()
         microphone.buffer.clear()
-        guard !failed, !pcm.isEmpty, let cloud else { fail("No usable audio was recorded. Try again or type the note."); return }
+        guard !failed else { fail(microphone.buffer.failureMessage); return }
+        guard !pcm.isEmpty, let cloud else { fail("No usable audio was recorded. Try again or type the note."); return }
         guard pipeline.acquire(token) else { fail("Voice transcription is still stopping. Please retry."); return }
         let deadline = now().advanced(by: .seconds(15))
         phase = .stopping; message = "Transcribing note audio with OpenRouter…"
@@ -115,7 +116,7 @@ import AVFoundation
                 self.message = self.transcript.count > 500 ? "The note exceeds 500 characters. Shorten it before saving." : "Edit the text, then choose Save note."
             } catch {
                 guard self.generation == token, !Task.isCancelled else { return }
-                self.fail("Note transcription failed. Try again or type the note.")
+                self.fail(VoiceError.describe(error, fallback: "Note transcription failed. Try again or type the note."))
             }
         }
     }

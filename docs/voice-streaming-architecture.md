@@ -33,8 +33,20 @@ The OpenRouter fallback refreshes provisional candidates using repeated bounded 
 
 Offline acceptance tests should cover coalescing, final priority, cancellation drain, overall deadline, late responses, restart, scope switches, edited/removed actions, and malformed/unknown-option responses. Provider streaming support needs a documented Jev endpoint/event schema or explicit provider confirmation before a native Jev-stream implementation is proposed.
 
+## From speech to action
+
+- **Pause upload.** After 0.3 seconds of silence the recording so far is uploaded and matched, replacing any older preview. If nothing more is said before the 0.85-second endpoint, that upload is the final answer: it is kept running, not cancelled and repeated. More speech supersedes it, and if it fails the complete recording is uploaded once. Nothing runs before the endpoint.
+- **Local match first.** A transcript that is exactly one enabled action's name, one of its saved phrases, or "launch/switch to" an app is matched on this Mac without a Jev request. Partial, ambiguous, negated or unknown wording still goes to Jev.
+- **Same words, same answer.** The final transcript reuses the classification of an identical earlier transcript in the session. The catalog and active app are still revalidated.
+- **Parallel batches.** Catalogs over 254 actions are asked in up to four concurrent batches, then one finalists request.
+- **Connection reuse.** All OpenRouter clients share one ephemeral URLSession, so the next command or note skips a new TLS handshake while the connection is open. Keys stay per client and per request. A request lost on a stale connection is retried once.
+
+Measured from the last spoken sound to the match, with mock providers answering in 500 ms (transcription) and 300 ms (Jev), median of five: about 1690 ms before; 890 ms after, or 1150 ms for a very short command in free wording. Real provider latency was not measured.
+
+Missing key, rejected key, no credits, rate limit, offline, unreachable service, microphone permission and a disconnected microphone each show their own one-line message with what to do.
+
 ## Snapshot fallback verification
 
-The implementation adds a shared admission gate across replacement HUD sessions, cancellation with actual request-completion acknowledgement, and a 15-second monotonic budget from final audio capture through cancellation drain, transcription, and all Jev batches. Repeated successful partial transcripts reuse their provisional classification; final transcripts always classify again. Catalog and active-app validation run at response boundaries, not waveform ticks. The existing HUD renderer, microphone buffer bounds, manual confirmation default, and opt-in final-only Auto-decide remain shared and unchanged.
+The implementation adds a shared admission gate across replacement HUD sessions, cancellation with actual request-completion acknowledgement, and a 15-second monotonic budget from final audio capture through cancellation drain, transcription, and all Jev batches. A transcript already classified in the same session, partial or final, reuses that answer (see above). Catalog and active-app validation run at response boundaries, not waveform ticks. The existing HUD renderer, microphone buffer bounds, manual confirmation default, and opt-in final-only Auto-decide remain shared and unchanged.
 
 Focused lifecycle, offline URLSession transport, and native HUD tests pass. Gated fixtures cover cancellation-ignoring requests, late results, deadline expiry, new-session retries, live candidate progress, duplicate-transcript suppression, catalog changes, and actual recording endpoint branches. A catch-all URLProtocol fixture verifies the production transport without opening sockets, including a 300-action multibatch decision. These are not measurements of live provider latency or successful credential/microphone authorization. Full regression and installed-build delivery are tracked in the [production release plan](production-release-plan.md).

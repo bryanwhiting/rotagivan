@@ -6,14 +6,15 @@ struct TemporaryIntentionEditor: View {
     @ObservedObject var store: TemporaryIntentionStore
     @StateObject private var speech: NoteDictationSession
     var admission: VoiceMicrophoneAdmission
-    @State private var entryID = UUID()
+    @State private var entryID: UUID
     @State private var draft = ""
     @State private var error: String?
 
     init(store: TemporaryIntentionStore, speech: NoteDictationSession? = nil,
-         admission: VoiceMicrophoneAdmission? = nil) {
+         admission: VoiceMicrophoneAdmission? = nil, entryID: UUID = UUID()) {
         let admission = admission ?? .shared
         self.store = store; self.admission = admission
+        _entryID = State(initialValue: entryID)
         _speech = StateObject(wrappedValue: speech ?? NoteDictationSession(admission: admission))
     }
 
@@ -125,6 +126,7 @@ struct TemporaryIntentionControl: View {
     var body: some View {
         let text = store.snapshot().text
         Button {
+            entryID = UUID()
             admission.beginPrivateEntry(entryID)
             onPresent()
             showingEditor = true
@@ -138,12 +140,17 @@ struct TemporaryIntentionControl: View {
         .accessibilityLabel(text.map { "Temporary note: " + $0 } ?? "Add temporary note")
         .accessibilityIdentifier("temporary-intention-control")
         .popover(isPresented: $showingEditor, arrowEdge: .bottom) {
-            TemporaryIntentionEditor(store: store, speech: speech, admission: admission)
+            TemporaryIntentionEditor(store: store, speech: speech, admission: admission, entryID: entryID)
                 .padding(16).frame(width: 320)
                 // Escape closes the note, whichever control inside has focus.
                 .onExitCommand { showingEditor = false }
                 .background(PopoverEscapeCloser { showingEditor = false })
-                .onDisappear { speech.cancel(); admission.endPrivateEntry(entryID); onDismiss() }
+        }
+        // Release voice as soon as the note closes. SwiftUI may tear the popover's
+        // content down much later, and action voice is refused until this ends.
+        .onChange(of: showingEditor) { _, showing in
+            guard !showing else { return }
+            speech.cancel(); admission.endPrivateEntry(entryID); onDismiss()
         }
         .onDisappear { speech.cancel(); admission.endPrivateEntry(entryID) }
     }

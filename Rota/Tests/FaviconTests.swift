@@ -102,6 +102,28 @@ private actor Fixture {
         precondition(damaged == nil, "A damaged file is not an icon")
         let corruptIcon = await corruptService.icon(for: origin)
         precondition(corruptIcon == nil)
+
+        // Icons read from disk count toward the memory limit too, and the first
+        // write of a session removes files nobody will read again.
+        let crowded = FileManager.default.temporaryDirectory.appendingPathComponent("rota-favicons-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: crowded) }
+        let sites = (0..<(FaviconService.maximumCached + 20)).map { URL(string: "https://site\($0).example/")! }
+        let writer = FaviconService(fetch: { url, _ in url.path == "/favicon.ico" ? FaviconResponse(data: png, url: url) : nil }, directory: crowded)
+        for site in sites { _ = await writer.icon(for: site) }
+        let bounded = FaviconService(fetch: { _, _ in nil }, directory: crowded)
+        for site in sites {
+            let icon = await bounded.cachedIcon(for: site)
+            precondition(icon == .some(thumbnail))
+        }
+        let held = await bounded.cachedCount
+        precondition(held == FaviconService.maximumCached, "Disk hits stay inside the memory limit")
+        let expired = crowded.appendingPathComponent("expired.png")
+        try? png.write(to: expired)
+        try? FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-FaviconService.diskLifetime - 60)], ofItemAtPath: expired.path)
+        let cleaner = FaviconService(fetch: { url, _ in url.path == "/favicon.ico" ? FaviconResponse(data: png, url: url) : nil }, directory: crowded)
+        _ = await cleaner.icon(for: URL(string: "https://new.example/")!)
+        let left = (try? FileManager.default.contentsOfDirectory(atPath: crowded.path)) ?? []
+        precondition(!left.contains("expired.png") && left.count == sites.count + 1, "Only expired icons are removed")
         print("Favicon discovery, image bounds, privacy, fallback, cache, disk cache and concurrent-request tests passed.")
     }
 }

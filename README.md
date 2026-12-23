@@ -484,8 +484,8 @@ edited. Opening settings alone does not migrate or rewrite anything. Initial
 endpoints are derived from the previous speed/acceleration; the restore arrow
 returns to that previous behavior. **After-scroll coasting** and its coefficient
 remain separate and unchanged. **Copy from**, YAML export/import, and account
-sync include the curve. The menu bar's **Scrolling** disclosure exposes the same
-three controls instead of an unrelated legacy speed slider.
+sync include the curve. The menu-bar panel keeps the profile and pointer speeds;
+scrolling and layer shortcuts are edited in Settings.
 
 ### Per-app tap and swipe overrides
 

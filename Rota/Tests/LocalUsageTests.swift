@@ -29,6 +29,24 @@ struct LocalUsageTests {
         check(clock.sample(sample(3915)).interval?.end == 3915, "Input resumes normal accounting")
         clock.reset()
         check(clock.sample(sample(5000, idle: 2000)).trimAfter == 5000, "Startup idle cannot erase old sessions")
+        check(UsageClock.sampleInterval(tracking: false, watchingSites: true) == nil, "No timer while tracking is off")
+        for sites in [true, false] {
+            // The clock discards gaps over 30 s, so a late timer must still fit.
+            check(UsageClock.sampleInterval(tracking: true, watchingSites: sites)! * 1.2 < 30, "Samples stay inside the gap limit")
+        }
+        var buffer = UsageBuffer(), stored: [UsageInterval] = []
+        for step in 0..<40 {
+            let start = 7000 + Double(step) * 15
+            stored += buffer.add(.init(start: start, end: start + 15, app: a, host: nil))
+        }
+        check(stored.count == 10 && buffer.pending == nil, "Forty samples become ten writes")
+        check(stored.allSatisfy { $0.end - $0.start <= UsageBuffer.longestInterval }, "Joined intervals fit the database limit")
+        check(stored.reduce(0) { $0 + $1.end - $1.start } == 600, "Joining keeps every second")
+        check(buffer.add(.init(start: 7600, end: 7610, app: a, host: nil)).isEmpty, "Held in memory")
+        check(buffer.add(.init(start: 7610, end: 7620, app: b, host: nil)).map(\.app) == [a], "An app switch stores the previous app")
+        check(buffer.add(.init(start: 7620, end: 7630, app: b, host: "example.com")).count == 1, "A site change stores the previous site")
+        check(buffer.add(.init(start: 7700, end: 7710, app: b, host: "example.com")).count == 1, "A gap is never joined")
+        check(buffer.flush()?.end == 7710 && buffer.flush() == nil, "Flush hands over the rest once")
         check(UsagePrivacy.host("https://user:password@www.Example.com/private?q=secret#secret") == "example.com", "Only domain retained")
         check(UsagePrivacy.host("file:///private/secret") == nil, "Local URLs excluded")
         check(UsagePrivacy.host("chrome://history") == nil, "Internal browser pages excluded")

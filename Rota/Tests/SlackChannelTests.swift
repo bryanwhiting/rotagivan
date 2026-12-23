@@ -23,6 +23,13 @@ import AppKit
         recents.record(title: "general (Channel) - Acme - Slack", now: now)
         recents.record(title: "old (Channel) - Acme - Slack", now: now.addingTimeInterval(-60 * 86_400))
         precondition(recents.visits.count == 2 && recents.visits.first?.visits == 2)
+        recents.readTitle = { nil }
+        recents.frontmostChanged(to: "com.apple.finder")
+        precondition(!recents.isSampling, "No timer outside Slack")
+        recents.frontmostChanged(to: SlackChannelRecents.bundleID)
+        precondition(recents.isSampling, "Switching to Slack starts sampling")
+        recents.frontmostChanged(to: nil)
+        precondition(!recents.isSampling, "Leaving Slack stops it")
         let reloaded = SlackChannelRecents.storedVisits(defaults)
         precondition(reloaded == recents.visits, "Visits persist locally")
         let actions = SlackChannelRecents.voiceActions(reloaded, now: now)

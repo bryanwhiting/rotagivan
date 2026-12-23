@@ -35,7 +35,9 @@ and `--only-macro` times a three-chord macro without posting keys.
 | Launcher catalog per keystroke | rebuilt 966 rows + compared | reused | Catalog array rebuilt only when a snapshot arrives. |
 | Sync after an edit | 5.4 ms on main | ~0 on main | Field encoding runs on a background task; only the snapshot copy stays on the main actor. |
 | Timer alert glow (breathing, every screen) | 5.4% of a core | 0.2% | Blurred ring rasterized once on the GPU; the breathing is a Core Animation layer animation run by the render server, so the app does no per-frame work. |
-| Idle CPU (app in background) | 0.0% | 0.0% | Timers: Slack/Chrome title sampling 2 s (cheap AX reads), usage tracker 5 s, update check hourly, sync poll hourly. |
+| Idle CPU (app in background) | 0.0% | 0.0% | Timers: Chrome title sampling 2 s (cheap AX read), Slack title sampling 2 s only while Slack is in front, usage tracker 15 s (5 s while Chrome is in front with website tracking on; none while tracking is off), update check hourly, sync poll hourly. |
+| Usage tracker, tracking on, no Activity window | every 30 s: 18 ms (action catalogue, main thread) + 5 ms (five queries) | every 5 min: today's total, <1 ms; the 5 ms 30-day ranking query only when search uses app history | Reports refresh only while the Activity window is open. Samples are joined in memory: 12 database writes a minute become 1. With tracking off, launch opens no database. |
+| Menu-bar panel, build and draw (first / later) | 94 / 17 ms CPU, 340 × 637 pt | 71 / 13 ms CPU, 300 × 375 pt | Layer shortcut and scrolling editors, already in Settings, left the panel. |
 | Timer, media controls, built-in HUD switches | model updates only | — | Same render path as the HUD above. |
 
 Also found and fixed: 25,174 leftover `UserDefaults` suite files from test runs in

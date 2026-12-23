@@ -48,7 +48,10 @@ usable display. Exact fractions are best effort, not a promise to override an ap
 An oversized window keeps its top/left edge reachable and reports a limitation.
 Position refusals, disappearing windows, invalid geometry and focus changes do
 not report exact success. Focus loss stops further writes to the captured window.
-Existing full-screen/minimized guards remain; no other window is silently chosen.
+A minimized window is refused; no other window is silently chosen. Tiling or
+maximizing a full-screen window by shortcut or swipe first leaves full screen,
+waits until the window holds still (at most 4 s), then places it on the display it
+returned to. Switching apps cancels that. The HUD still offers Exit full screen.
 Settling uses up to four passes and bounded AX messaging timeouts; each pause
 waits until two consecutive frame reads agree (at most ~180 ms) instead of a
 fixed delay. A placement the app refuses is reported on the swipe path too.
@@ -59,6 +62,7 @@ WindowTilingTests covers 32:9/21:9 and portrait areas, negative and above-primar
 display origins, odd dimensions, 1×/2× backing scales, complementary fractions,
 off-screen display selection, reported/unreported minima, maximum/fixed sizes,
 terminal increments, deferred resizing, old-edge release, refused positions,
-focus cancellation, invalid/disappearing windows and oversized title-bar reachability.
+focus cancellation, invalid/disappearing windows, oversized title-bar reachability
+and waiting for the full-screen exit animation.
 These are injected window fixtures, not evidence of testing every third-party app
 or a physical ultrawide monitor. The user's affected apps remain a live follow-up.

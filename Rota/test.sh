@@ -9,7 +9,7 @@ test_dir=$(mktemp -d "${TMPDIR:-/private/tmp}/rota-tests.XXXXXX")
 cleanup_test_preferences() {
   local uuid='[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}'
   # The (givan)? alternatives still sweep suites left behind by runs before the rename.
-  ls "$HOME/Library/Preferences" 2>/dev/null | grep -E "^(Rota(givan)?\.[A-Za-z]+\.${uuid}\.plist|Rota(givan)?SettingsTests\.${uuid}\.plist|local\.rota(givan)?\.(activation-test|external-shortcut-test|shortcut-atlas-fixture|tests\.[a-z-]+)\.${uuid}(\.settings)?\.plist|local\.rota(givan)?\.typing-test\.plist|rota(givan)?-[0-9]+-[a-zA-Z-]+\.plist|rota(givan)?-actions-organizer-smoke\.plist)$" \
+  ls "$HOME/Library/Preferences" 2>/dev/null | grep -E "^(Rota(givan)?\.[A-Za-z]+\.${uuid}\.plist|Rota(givan)?SettingsTests\.${uuid}\.plist|local\.rota(givan)?\.(activation-test|external-shortcut-test|shortcut-atlas-fixture|tests\.[a-z-]+)\.${uuid}(\.settings)?\.plist|local\.rota(givan)?\.typing-test\.plist|rota(givan)?-[0-9]+-[a-zA-Z-]+\.plist|rota(givan)?-actions-organizer-smoke\.plist|mcp-tests-.*\.plist)$" \
     | while IFS= read -r name; do rm -f "$HOME/Library/Preferences/$name"; done
 }
 trap cleanup_test_preferences EXIT
@@ -57,6 +57,9 @@ xcrun swiftc -j 4 "${common[@]}" Rota/HotkeyOrganizer.swift Rota/HotKeyManager.s
   Rota/MCPProtocol.swift Rota/MCPSettingsTools.swift Rota/MCPBridge.swift \
   Rota/Tests/MCPTests.swift -framework AppKit -framework Carbon -framework Security -o "$test_dir/MCPTests"
 "$test_dir/MCPTests"
+xcrun swiftc -parse-as-library Rota/MCPProtocol.swift Rota/MCPHelperMain.swift -o "$test_dir/rota-mcp"
+xcrun swiftc -j 4 "${common[@]}" Rota/HotkeyOrganizer.swift Rota/HotKeyManager.swift Rota/ExplorerApplicationCatalog.swift Rota/ApplicationIndex.swift Rota/ApplicationIndexObservation.swift Rota/SyncCrypto.swift Rota/VoiceActions.swift Rota/ActionTableRow.swift Rota/MCPProtocol.swift Rota/MCPSettingsTools.swift Rota/MCPBridge.swift Rota/UIComponents.swift Rota/MCPSettingsView.swift Rota/Tests/LocalAPITests.swift -framework AppKit -framework SwiftUI -framework Carbon -framework Security -o "$test_dir/LocalAPITests"
+"$test_dir/LocalAPITests" "$test_dir/rota-mcp"
 xcrun swiftc -j 4 "${common[@]}" Rota/HotkeyOrganizer.swift Rota/Tests/MacroAuditTests.swift -o "$test_dir/MacroAuditTests"
 "$test_dir/MacroAuditTests"
 xcrun swiftc -j 4 -I "$yaml_build/Modules" -I YAML/.build/checkouts/Yams/Sources/CYaml/include \

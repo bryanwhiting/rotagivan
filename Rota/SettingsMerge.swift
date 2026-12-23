@@ -114,6 +114,30 @@ enum PortableSettings {
         default: return tree
         }
     }
+    /// Names of the settings that differ, such as `Default › settings.cursor.speed`.
+    static func changes(from old: SettingsTree?, to new: SettingsTree?, path: String = "") -> [String] {
+        guard old != new else { return [] }
+        switch (old, new) {
+        case (.object(let a)?, .object(let b)?):
+            return Set(a.keys).union(b.keys).sorted().flatMap { key in
+                changes(from: a[key], to: b[key], path: path.isEmpty || path.hasSuffix("› ") ? path + key : path + "." + key)
+            }
+        case (.array(let a)?, .array(let b)?) where path == "profiles":
+            func named(_ list: [SettingsTree]) -> [String: SettingsTree] {
+                Dictionary(list.map { ($0["id"]?.text ?? "", $0) }, uniquingKeysWith: { first, _ in first })
+            }
+            let before = named(a), after = named(b)
+            return Set(before.keys).union(after.keys).sorted().flatMap { id -> [String] in
+                let name = (after[id] ?? before[id])?["name"]?.text ?? id
+                guard let was = before[id] else { return ["\(name) (new profile)"] }
+                guard let now = after[id] else { return ["\(name) (profile removed)"] }
+                return changes(from: was, to: now, path: name + " › ")
+            }
+        case (.array(let a)?, .array(let b)?) where a.count == b.count:
+            return zip(a, b).enumerated().flatMap { changes(from: $1.0, to: $1.1, path: "\(path)[\($0)]") }
+        default: return [path]
+        }
+    }
     private static func number(_ tree: SettingsTree) -> Double { if case .number(let value) = tree { return value }; return 0 }
 }
 

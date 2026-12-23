@@ -18,7 +18,7 @@ The MCP server itself is a small stdio helper inside the app bundle. It holds no
 Claude Code:
 
 ```sh
-claude mcp add rota -- /Applications/Rota.app/Contents/MacOS/rota-mcp
+claude mcp add --scope user rota -- /Applications/Rota.app/Contents/MacOS/rota-mcp
 ```
 
 Claude Desktop and other JSON-configured clients:
@@ -63,6 +63,9 @@ Both snippets are available with a Copy button in the Agents (MCP) card. `tools/
 | `update_settings` | yes | Change any of them. `tools/list` gives each range. |
 | `list_profiles` | no | Profiles, and which is active. |
 | `create_profile`, `switch_profile` | yes | A new profile copies the current one or starts from defaults, and becomes active. |
+| `export_settings` | no | Every setting as one YAML document, without API keys. |
+| `import_settings` | yes | Replace all settings with an edited copy of that document. Lists what changes; `dry_run: true` saves nothing. The old settings stay under Settings → Sync & backup → Restore. |
+| `sync_status`, `sync_now` | no | Where settings sync and the last result; start a sync. |
 | `batch_edit` | yes | Up to 100 edits, applied all together or not at all. `dry_run: true` checks them and changes nothing. |
 
 A destination is exactly one of `action_id`, `url`, `app_bundle_id`, `macro`, `open_hud` or `send_keys`. Keys are written like `cmd+shift+k`.
@@ -74,8 +77,8 @@ Generated built-in HUDs (Chrome tabs, recent apps, Slack channels, window manage
 ## What agents can never do
 
 - Run actions, macros, shortcuts or send keystrokes.
-- Read or change API keys, sync credentials, the vault, or sync state.
-- Change anything other than the settings listed above. Click, drag and pointer-layer keys, application commands, launch at login, Chrome history access, and renaming or deleting profiles stay in the app.
+- Read or change API keys, sync credentials, the vault, or where settings sync.
+- Change launch at login or pause Rota through an import, or grant Chrome history access.
 - Reach the app from another user account or over the network.
 
 Requests and responses are capped at 1 MB and 8 MB, sockets time out after 10–15 seconds, and the helper exits cleanly when its client closes stdin.

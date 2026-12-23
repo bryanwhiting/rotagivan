@@ -1415,6 +1415,19 @@ extension MCPSettingsTools {
     /// Releases and reopens the trackpads around a change to which ones Rota
     /// uses, as the Settings switches do. Set once at launch.
     static var trackpads: (suspend: () -> Void, resume: () -> Void)?
+    /// The settings file and sync, provided by the app at launch.
+    struct SettingsAccess {
+        var export: () throws -> String
+        /// Checks a settings file and lists what it would change; saves it unless `dryRun`.
+        var load: (_ yaml: String, _ dryRun: Bool) throws -> [String]
+        var status: () -> [String: Any]
+        var syncNow: () -> Void
+    }
+    static var access: SettingsAccess?
+    private func settingsAccess() throws -> SettingsAccess {
+        guard let access = Self.access else { throw MCPToolError("Rota is still starting. Try again in a moment.") }
+        return access
+    }
 
     /// Runs one tool against the live store. Every write is a single
     /// assignment, so it persists, encrypts and syncs like any Settings edit.
@@ -1438,6 +1451,27 @@ extension MCPSettingsTools {
             }
             if target.id != store.activeConfigurationID { switching { store.selectConfiguration(target.id) } }
             return profiles(store)
+        case "export_settings":
+            try only([], arguments)
+            do { return ["yaml": try settingsAccess().export()] }
+            catch let error as MCPToolError { throw error }
+            catch { throw MCPToolError("The settings could not be exported. " + error.localizedDescription) }
+        case "import_settings":
+            try only(["yaml", "dry_run"], arguments)
+            guard let yaml = arguments["yaml"] as? String, !yaml.isEmpty else { throw MCPToolError("yaml is required.") }
+            let dryRun = try flag(arguments, "dry_run")
+            do {
+                let changes = try settingsAccess().load(yaml, dryRun)
+                return ["saved": !dryRun && !changes.isEmpty, "change_count": changes.count, "changes": Array(changes.prefix(100))]
+            } catch let error as MCPToolError { throw error }
+            catch { throw MCPToolError("These settings can’t be used. " + error.localizedDescription) }
+        case "sync_status": try only([], arguments); return try settingsAccess().status()
+        case "sync_now":
+            try only([], arguments)
+            let access = try settingsAccess()
+            guard access.status()["home"] as? String != "none" else { throw MCPToolError("Sync is not set up. Choose where settings live in Settings → Sync & backup.") }
+            access.syncNow()
+            return ["started": true, "next": "Call sync_status for the result."]
         default:
             var tools = self
             tools.shortcuts = store.captureShortcuts?() ?? store.configurationProfiles.first { $0.id == store.activeConfigurationID }?.shortcuts ?? shortcuts

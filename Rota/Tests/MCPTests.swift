@@ -62,7 +62,7 @@ import Foundation
         precondition((json(server.handle(line: Data("[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}]".utf8)))["error"] as? [String: Any])?["code"] as? Int == -32600)
         let huge = Data(repeating: 32, count: MCPBridgeEndpoint.maximumLineBytes + 1)
         precondition((json(server.handle(line: huge))["error"] as? [String: Any])?["code"] as? Int == -32600)
-        precondition(MCPBridgeEndpoint.claudeCodeCommand == "claude mcp add rota -- /Applications/Rota.app/Contents/MacOS/rota-mcp")
+        precondition(MCPBridgeEndpoint.claudeCodeCommand == "claude mcp add --scope user rota -- /Applications/Rota.app/Contents/MacOS/rota-mcp")
         precondition(json(MCPBridgeEndpoint.jsonConfiguration)["mcpServers"] != nil, "The JSON snippet parses")
     }
 
@@ -513,6 +513,22 @@ import Foundation
         defer { MCPSettingsTools.trackpads = nil }
         precondition(remote("update_settings", ["cursor": ["smoothing": 12]]).ok && events.isEmpty)
         precondition(remote("update_settings", ["general": ["navigator_enabled": false]]).ok && events == ["suspend", "resume"])
+        // The settings file and sync are handed to the app.
+        precondition(remote("export_settings", [:]).text.contains("still starting"))
+        var home = "none", loaded: [String] = [], synced = 0
+        MCPSettingsTools.access = .init(export: { "formatVersion: 1" }, load: { yaml, dryRun in
+            guard yaml == "good" else { throw MCPToolError("bad yaml") }
+            if !dryRun { loaded.append(yaml) }
+            return ["Default › settings.enabled"]
+        }, status: { ["home": home] }, syncNow: { synced += 1 })
+        defer { MCPSettingsTools.access = nil }
+        precondition(json(remote("export_settings", [:]).text)["yaml"] as? String == "formatVersion: 1")
+        precondition(remote("import_settings", ["yaml": "nope"]).text == "bad yaml")
+        precondition(json(remote("import_settings", ["yaml": "good", "dry_run": true]).text)["saved"] as? Bool == false && loaded.isEmpty)
+        precondition(json(remote("import_settings", ["yaml": "good"]).text)["saved"] as? Bool == true && loaded == ["good"])
+        precondition(remote("sync_now", [:]).text.contains("not set up") && synced == 0)
+        home = "cloud"
+        precondition(remote("sync_now", [:]).ok && synced == 1)
         // Every advertised tool is implemented.
         for tool in MCPToolCatalog.names { precondition(!remote(tool, ["zz": 1]).text.contains("Unknown tool"), tool) }
 

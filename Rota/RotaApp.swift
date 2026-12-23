@@ -35,6 +35,7 @@ struct RotaApp: App {
         DispatchQueue.main.async {
             VoiceApplicationIndex.shared.start()
             MCPSettingsTools.trackpads = (suspend: { hid.stop() }, resume: { if store.settings.enabled { hid.start() } })
+            MCPSettingsTools.access = sync.agentAccess
             MCPBridgeServer.shared.attach(store: store, applications: { VoiceApplicationIndex.shared.applications })
             LocalUsageTracker.shared.actionCatalogue = {
                 VoiceActionRegistry.make(settings: store.settings, applications: VoiceApplicationIndex.shared.applications,

@@ -177,8 +177,9 @@ export async function handleReleaseFile(request, env, name) {
   }
   if (object.range && request.headers.has("range")) {
     const range = object.range;
-    const length = "suffix" in range ? Math.min(range.suffix, object.size) : (range.length ?? object.size - (range.offset ?? 0));
-    const offset = "suffix" in range ? object.size - length : (range.offset ?? 0);
+    // R2 may name every field and leave the unused ones undefined.
+    const length = range.suffix != null ? Math.min(range.suffix, object.size) : (range.length ?? object.size - (range.offset ?? 0));
+    const offset = range.suffix != null ? object.size - length : (range.offset ?? 0);
     headers.set("content-range", `bytes ${offset}-${offset + length - 1}/${object.size}`);
     headers.set("content-length", String(length));
     return new Response(object.body, { status: 206, headers });

@@ -11,7 +11,7 @@ enum MCPBridgeEndpoint {
     static let maximumLineBytes = 1_048_576
     static let maximumResponseBytes = 8 * 1_048_576
     static let helperPath = "/Applications/Rota.app/Contents/MacOS/rota-mcp"
-    static var claudeCodeCommand: String { "claude mcp add rota -- " + helperPath }
+    static var claudeCodeCommand: String { "claude mcp add --scope user rota -- " + helperPath }
     static var jsonConfiguration: String {
         "{\n  \"mcpServers\": {\n    \"rota\": {\n      \"command\": \"\(helperPath)\"\n    }\n  }\n}"
     }
@@ -300,8 +300,16 @@ enum MCPToolCatalog {
              ["profile": text("A profile id or name from list_profiles.")], required: ["profile"])
     ]
 
+    private static let fileTools: [[String: Any]] = [
+        tool("export_settings", "Export settings", "All settings as one YAML document: every profile, HUD, macro, hotkey and gesture. API keys are never included.", readOnly: true),
+        tool("import_settings", "Import settings", "Replace all settings with a YAML document from export_settings, usually after editing it. Lists what changes; use dry_run first. The previous settings can be restored in Settings → Sync & backup. For a few changes, use the other tools or batch_edit.",
+             ["yaml": text("The complete document. Anything left out goes back to its default or is removed."), "dry_run": flag("Check the document and list the changes without saving.")], required: ["yaml"], destructive: true),
+        tool("sync_status", "Sync status", "Where settings sync, the last result, and any problem that needs attention.", readOnly: true),
+        tool("sync_now", "Sync now", "Send and fetch settings now. Returns immediately; read sync_status for the result.")
+    ]
+
     static let batchable: [String] = editTools.compactMap { $0["name"] as? String }
-    static let tools: [[String: Any]] = readTools + editTools + profileTools + [
+    static let tools: [[String: Any]] = readTools + editTools + profileTools + fileTools + [
         tool("batch_edit", "Edit in one step", "Apply up to \(maximumBatchEdits) edits in order as one change: all of them, or none if any fails, with every failure listed. Later edits can use things created by earlier ones; refer to them by name. Use dry_run first for large or destructive changes.",
              ["edits": ["type": "array", "minItems": 1, "maxItems": maximumBatchEdits, "items": object([
                 "tool": choice(batchable, "The editing tool to use."),
@@ -353,7 +361,7 @@ struct MCPStdioServer {
                 "protocolVersion": requested.flatMap { Self.supportedVersions.contains($0) ? $0 : nil } ?? Self.protocolVersion,
                 "capabilities": ["tools": ["listChanged": false]],
                 "serverInfo": ["name": "rota", "title": "Rota", "version": version],
-                "instructions": "Reads and edits Rota settings on this Mac: HUDs and their tiles, macros, hotkeys, taps and swipes, bookmarks, voice keywords, profiles and cursor, scroll and gesture settings. Read with list_* or get_settings before writing. Use batch_edit to make several changes at once, with dry_run to check them first. Changes save and sync like edits made in Settings. No tool runs an action or sends keys."
+                "instructions": "Reads and edits Rota settings on this Mac: HUDs and their tiles, macros, hotkeys, taps and swipes, bookmarks, voice keywords, profiles and cursor, scroll and gesture settings. Read with list_* or get_settings before writing. Use batch_edit to make several changes at once, with dry_run to check them first. For a large rework, edit the YAML from export_settings and send it to import_settings. Changes save and sync like edits made in Settings. No tool runs an action or sends keys."
             ]))
         case "ping":
             return Self.encode(response(id, result: [:]))

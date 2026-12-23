@@ -77,6 +77,7 @@ sources=(
   "$script_dir/CloudSync.swift"
   "$script_dir/LocalSync.swift"
   "$script_dir/SettingsSync.swift"
+  "$script_dir/AgentAccess.swift"
   "$script_dir/SyncSettingsView.swift"
   "$script_dir/CursorResponse.swift"
   "$script_dir/ScrollResponse.swift"
@@ -126,7 +127,6 @@ sources=(
   "$script_dir/GestureEngine.swift"
   "$script_dir/DoubleTapSwipe.swift"
   "$script_dir/SwipeDirectionClassification.swift"
-  "$script_dir/DoubleTapSwipeEditor.swift"
   "$script_dir/LayerActionAssignmentsEditor.swift"
   "$script_dir/GestureCalibration.swift"
   "$script_dir/GestureCalibrationView.swift"
@@ -156,7 +156,7 @@ python3 "$script_dir/build-provenance.py" --repo "$script_dir/.." \
   --manifest "$app_dir/Contents/Resources/BuildProvenance.json" -- \
   "${sources[@]}" "$script_dir/MCPHelperMain.swift" "$script_dir/build.sh" "$script_dir/build-provenance.py" \
   "$script_dir/DrawIcon.swift" "$script_dir/DefaultConfiguration.yaml" \
-  "$script_dir/RustSearch/search.rs" "$yaml_dir/Package.swift" "$yaml_dir/Package.resolved" \
+  "$script_dir/MacroPacks" "$script_dir/RustSearch/search.rs" "$yaml_dir/Package.swift" "$yaml_dir/Package.resolved" \
   "$yaml_dir/Sources" "$yaml_dir/LibYAML-LICENSE.txt"
 swift build --package-path "$yaml_dir" -c release --product ConfigurationYAML
 yaml_build=$(swift build --package-path "$yaml_dir" -c release --show-bin-path)

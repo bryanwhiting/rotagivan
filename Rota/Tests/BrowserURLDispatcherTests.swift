@@ -145,8 +145,32 @@ import SQLite3
             "A URL seen in multiple profiles must not be presented as an exact match")
         precondition(profileVisits["https://fixture.test/active"] == nil,
             "Never invent a profile for an unrecorded tab")
+        // A running Chrome holds an exclusive lock; reading must not wait for it.
+        var chromeLock: OpaquePointer?
+        precondition(sqlite3_open(historyProfile.appendingPathComponent("History").path, &chromeLock) == SQLITE_OK)
+        precondition(sqlite3_exec(chromeLock, "BEGIN EXCLUSIVE", nil, nil, nil) == SQLITE_OK)
+        let lockedStart = DispatchTime.now().uptimeNanoseconds
+        precondition(ChromeLocalHistory.lastVisits(for: historyTabs, profileRoot: historyRoot) == historyVisits)
+        precondition(DispatchTime.now().uptimeNanoseconds - lockedStart < 90_000_000, "A locked History must not delay the tab list")
+        sqlite3_exec(chromeLock, "ROLLBACK", nil, nil, nil); sqlite3_close(chromeLock)
         precondition(ChromeLocalHistory.historyFirst(historyTabs, lastVisits: historyVisits).map(\.title) == ["Active", "Newer", "Older"],
             "Only open tabs are ranked; the current tab stays first")
+
+        // Launcher: labels do not outrank names, and recent use breaks near ties only.
+        func app(_ name: String) -> ExplorerApplication {
+            ExplorerApplication(bundleID: "test." + name.lowercased(), name: name, url: URL(fileURLWithPath: "/tmp/\(name).app"))
+        }
+        let launcher = LauncherAction.apps(["Google Chrome", "Calendar", "Calculator", "Cal"].map(app)) + LauncherAction.chromeTabs([
+            ChromeRecentTab(windowIndex: 1, tabIndex: 1, title: "Alpha", url: "https://alpha.example/"),
+            ChromeRecentTab(windowIndex: 1, tabIndex: 2, title: "Beta", url: "https://b.example/")])
+        func names(_ query: String) -> [String] { LauncherAction.search(query, actions: launcher).map(\.name) }
+        precondition(names("chrome") == ["Google Chrome", "Chrome tab · Alpha", "Chrome tab · Beta"], "Chrome comes before its tabs, which keep their order")
+        precondition(names("beta").first == "Chrome tab · Beta" && names("b.example").first == "Chrome tab · Beta")
+        precondition(names("cal") == ["Cal", "Calendar", "Calculator"])
+        ChromeTabRecency.shared.recordApp("test.calculator")
+        precondition(names("cal") == ["Cal", "Calendar", "Calculator"], "The app in front gets no preference")
+        ChromeTabRecency.shared.recordApp("test.other")
+        precondition(names("cal") == ["Cal", "Calculator", "Calendar"], "A recently used app leads equal matches but not an exact name")
 
         let suite = "Rota.BrowserDispatch.\(UUID().uuidString)"
         let preferences = UserDefaults(suiteName: suite)!

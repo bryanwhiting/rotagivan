@@ -23,12 +23,19 @@ struct LauncherAction: Identifiable, Hashable, Sendable {
     let name: String
     let detail: String
     let target: Target
-    var searchEntry: ExplorerApplication {
-        if case .app(let app) = target { return app }
-        if case .folder(let folder) = target {
-            return ExplorerApplication(bundleID: folder.url.path, name: folder.name, url: folder.url)
+    /// What typing is matched against. Tabs and history match on the page title,
+    /// not the "Chrome tab ·" label, so "chrome" finds Chrome; the label words
+    /// and the address still match through the id. Results you may never have
+    /// chosen yourself rank a little (history: a lot) below an equal app match.
+    var searchRow: LauncherSearchRow {
+        switch target {
+        case .app(let app): return LauncherSearchRow(name: name, id: app.bundleID)
+        case .folder(let folder): return LauncherSearchRow(name: name, id: folder.url.path, bias: -300)
+        case .chromeTab(let tab): return LauncherSearchRow(name: tab.title.isEmpty ? tab.url : tab.title, id: id, bias: -400)
+        case .chromeHistory(let url, let title): return LauncherSearchRow(name: title.isEmpty ? url : title, id: id, bias: -2_500)
+        case .menu: return LauncherSearchRow(name: name, id: id, bias: -300)
+        case .rotaSettings, .registered, .webSearch: return LauncherSearchRow(name: name, id: id, bias: -100)
         }
-        return ExplorerApplication(bundleID: id, name: name, url: URL(fileURLWithPath: "/launcher-index/" + id))
     }
     static func apps(_ apps: [ExplorerApplication]) -> [Self] {
         apps.map { Self(id:$0.id,name:$0.name,detail:$0.location,target:.app($0)) }
@@ -80,11 +87,12 @@ struct LauncherAction: Identifiable, Hashable, Sendable {
         }
         return text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
     }
+    static let maximumResults = 12
     private static let index = LauncherActionSearchIndex()
     static func search(_ text: String, actions: [Self], engine: RustApplicationSearch = .shared) -> [Self] {
         let query = query(text)
         guard !query.isEmpty else { return [] }
-        return LauncherUsageOrder.apply(index.search(query, actions: actions, engine: engine), query: query)
+        return Array(LauncherUsageOrder.apply(index.search(query, actions: actions, engine: engine), query: query).prefix(maximumResults))
     }
 
 }
@@ -172,21 +180,53 @@ enum LauncherMenuCatalog {
     }
 }
 
-/// Cache URL identities and lookup tables alongside Rust's normalized index.
-/// A query does not reconstruct hundreds of URL objects as words arrive.
+/// Keeps the rows for the current catalog, so a keystroke only searches.
 private final class LauncherActionSearchIndex: @unchecked Sendable {
+    /// Enough text matches that something used recently can still move up.
+    private static let candidates = 64
     private let lock = NSLock()
     private var actions: [LauncherAction] = []
-    private var entries: [ExplorerApplication] = []
-    private var byID: [String: LauncherAction] = [:]
-    private var engine: RustApplicationSearch?
+    private var rows: [LauncherSearchRow] = []
     func search(_ query: String, actions: [LauncherAction], engine: RustApplicationSearch) -> [LauncherAction] {
         lock.lock(); defer { lock.unlock() }
-        if self.engine !== engine || self.actions != actions {
-            self.engine = engine; self.actions = actions
-            entries = actions.map(\.searchEntry)
-            byID = Dictionary(zip(entries, actions).map { ($0.0.id, $0.1) }, uniquingKeysWith: { first, _ in first })
+        if self.actions != actions {
+            self.actions = actions
+            rows = actions.map(\.searchRow)
         }
-        return engine.search(query, applications: entries).compactMap { byID[$0.id] }
+        let hits = engine.search(query, rows: rows, limit: Self.candidates).map { (action: actions[$0.index], score: $0.score) }
+        return LauncherRecency.order(hits)
+    }
+}
+
+/// Moves apps and tabs used since launch ahead of equally good matches. The
+/// bonus is smaller than the gap between kinds of match, so an exact or prefix
+/// match is never displaced by a weaker one. Reads only the HUD's in-memory
+/// recency; nothing is stored.
+enum LauncherRecency {
+    static func order(_ hits: [(action: LauncherAction, score: Int)]) -> [LauncherAction] {
+        // Recency lives on the main actor, where the launcher searches.
+        guard Thread.isMainThread else { return hits.map(\.action) }
+        let stamps = MainActor.assumeIsolated {
+            hits.map { hit -> UInt64 in
+                switch hit.action.target {
+                // The app already in front is not what someone is looking for.
+                case .app(let app): return ChromeTabRecency.shared.isCurrent(app: app.bundleID) ? 0 : ChromeTabRecency.shared.stamp(app: app.bundleID) ?? 0
+                case .chromeTab(let tab): return ChromeTabRecency.shared.stamp(tab: tab) ?? 0
+                default: return 0
+                }
+            }
+        }
+        return order(hits, stamps: stamps)
+    }
+    static func order(_ hits: [(action: LauncherAction, score: Int)], stamps: [UInt64]) -> [LauncherAction] {
+        guard stamps.contains(where: { $0 > 0 }) else { return hits.map(\.action) }
+        let newest = Array(Set(stamps.filter { $0 > 0 }).sorted(by: >).prefix(8))
+        let ranked = hits.enumerated().map { offset, hit -> (offset: Int, score: Int) in
+            guard let place = newest.firstIndex(of: stamps[offset]) else { return (offset, hit.score) }
+            let bonus: Int
+            if case .app = hit.action.target { bonus = 600 - place * 50 } else { bonus = 300 - place * 25 }
+            return (offset, hit.score + bonus)
+        }
+        return ranked.sorted { $0.score == $1.score ? $0.offset < $1.offset : $0.score > $1.score }.map { hits[$0.offset].action }
     }
 }

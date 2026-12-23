@@ -47,7 +47,7 @@ extension Notification.Name {
     /// arrives, not per keystroke; reusing the same array lets the search
     /// index skip its element-by-element comparison.
     private var launcherCatalogDirty = true
-    private var launcherCatalogAppCount = -1
+    private var launcherCatalogApps: [ExplorerApplication] = []
     private var chromeTabSnapshot: [ChromeRecentTab] = []
     private var chromeTabsLoaded = false
     /// Opt-in Chrome history rows; kept across dismiss so the next open shows
@@ -630,10 +630,10 @@ extension Notification.Name {
     private func updateLauncherResults(_ apps: [ExplorerApplication]) {
         let selectedID = model.launcherActions.indices.contains(model.launcherSelection)
             ? model.launcherActions[model.launcherSelection].id : nil
-        if launcherCatalogDirty || launcherCatalogAppCount != apps.count {
+        if launcherCatalogDirty || launcherCatalogApps != apps {
             launcherActionSnapshot = LauncherAction.apps(apps) + LauncherAction.folders(folderSnapshot) + LauncherAction.chromeTabs(chromeTabSnapshot) + [.settings] + LauncherAction.registered(launcherRegisteredSnapshot) + launcherMenuSnapshot + LauncherAction.chromeHistory(chromeHistorySnapshot)
             launcherCatalogDirty = false
-            launcherCatalogAppCount = apps.count
+            launcherCatalogApps = apps
         }
         model.launcherActions = LauncherAction.search(model.launcherQuery, actions: launcherActionSnapshot) + LauncherAction.webSearches(model.launcherQuery)
         model.launcherResults = model.launcherActions.compactMap { if case .app(let app) = $0.target { return app }; return nil }

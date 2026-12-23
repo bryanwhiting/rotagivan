@@ -32,7 +32,8 @@ actor ChromeHistoryIndex {
     private(set) var lastRefresh: Date?
     private var enabled = false
     private var periodic: Task<Void, Never>?
-    private var refresh: Task<[ChromeHistoryEntry], Never>?
+    private var refresh: Task<[ChromeHistoryEntry]?, Never>?
+    private var loadedVersion: [String]?
     private let profileRoot: URL
     private let interval: TimeInterval
 
@@ -59,7 +60,7 @@ actor ChromeHistoryIndex {
         } else {
             periodic?.cancel(); periodic = nil
             refresh?.cancel(); refresh = nil
-            entries = []; lastRefresh = nil
+            entries = []; lastRefresh = nil; loadedVersion = nil
         }
     }
 
@@ -71,35 +72,55 @@ actor ChromeHistoryIndex {
         return await refreshNow()
     }
 
-    /// Reads every profile off the actor's executor; concurrent callers share one read.
+    /// Reads every profile off the actor's executor, unless no History file has
+    /// changed since the last read; concurrent callers share one read.
     @discardableResult func refreshNow() async -> [ChromeHistoryEntry] {
         guard enabled else { return [] }
-        if let refresh { return await refresh.value }
-        let root = profileRoot
-        let task = Task.detached(priority: .utility) { Self.load(profileRoot: root) }
+        if let refresh { return await refresh.value ?? entries }
+        let root = profileRoot, version = Self.version(profileRoot: root)
+        let unchanged = version == loadedVersion
+        let task = Task.detached(priority: .utility) { () -> [ChromeHistoryEntry]? in
+            if unchanged { return nil }
+            let entries = Self.load(profileRoot: root)
+            // Fold the titles here so the first keystroke does not.
+            for row in LauncherAction.chromeHistory(entries).map(\.searchRow) { _ = LauncherSearchText.cached(name: row.name, id: row.id) }
+            return entries
+        }
         refresh = task
         let loaded = await task.value
         refresh = nil
         guard enabled, !task.isCancelled else { return entries }
-        entries = loaded
+        if let loaded { entries = loaded; loadedVersion = loaded.isEmpty ? nil : version }
         lastRefresh = Date()
-        return loaded
+        return entries
     }
 
     // MARK: - Reading
 
+    private static func histories(profileRoot: URL) -> [URL] {
+        let profiles = (try? FileManager.default.contentsOfDirectory(at: profileRoot,
+            includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        return profiles.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            .filter { $0.lastPathComponent == "Default" || $0.lastPathComponent.hasPrefix("Profile ") }
+            .map { $0.appendingPathComponent("History") }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// Identity, size and modification time of every file a read would copy.
+    private static func version(profileRoot: URL) -> [String] {
+        histories(profileRoot: profileRoot).flatMap { history in
+            ["", "-journal", "-wal"].compactMap { suffix in
+                var info = stat()
+                guard stat(history.path + suffix, &info) == 0 else { return nil }
+                return "\(history.path)\(suffix) \(info.st_ino) \(info.st_size) \(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)"
+            }
+        }
+    }
+
     /// Every Chrome profile directory that has a History file, merged, deduped
     /// by site prefix, newest first, bounded to `limit` rows.
     static func load(profileRoot: URL, limit: Int = maximumEntries) -> [ChromeHistoryEntry] {
-        guard let profiles = try? FileManager.default.contentsOfDirectory(at: profileRoot,
-                  includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { return [] }
-        var lists: [[ChromeHistoryEntry]] = []
-        for profile in profiles.sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
-            where profile.lastPathComponent == "Default" || profile.lastPathComponent.hasPrefix("Profile ") {
-            let history = profile.appendingPathComponent("History")
-            guard FileManager.default.fileExists(atPath: history.path) else { continue }
-            if let rows = read(historyFile: history, limit: rowsPerProfile) { lists.append(rows) }
-        }
+        let lists = histories(profileRoot: profileRoot).compactMap { read(historyFile: $0, limit: rowsPerProfile) }
         return merged(lists, limit: limit)
     }
 

@@ -120,6 +120,10 @@ private func chromeTime(_ unix: TimeInterval) -> Int64 { Int64((unix + 11_644_47
         require(fresh.count == 4, "a fresh cache is served without touching the files")
         let stale = await index.snapshot(maxAge: 0)
         require(stale.first?.url == "https://new.example.com/", "a stale cache is refreshed")
+        let readAt = await index.lastRefresh
+        let unchanged = await index.snapshot(maxAge: 0)
+        let checkedAt = await index.lastRefresh
+        require(unchanged == stale && checkedAt! > readAt!, "unchanged files keep the rows and count as fresh")
         async let a = index.refreshNow()
         async let b = index.refreshNow()
         let (ra, rb) = await (a, b)

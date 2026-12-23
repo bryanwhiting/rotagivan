@@ -40,6 +40,21 @@ import AppKit
         precondition(ExplorerApplicationCatalog.search(prefix + ".gmail", in: apps).first?.url == gmail)
         precondition(ExplorerApplicationCatalog.search("unlikelyxyzxyz", in: apps).isEmpty)
         precondition(ExplorerApplicationCatalog.search(" \n ", in: apps).count == apps.count)
+        func ranked(_ query: String, _ names: String...) -> [String] {
+            ExplorerApplicationCatalog.search(query, in: names.map {
+                ExplorerApplication(bundleID: "test.\($0.count)", name: $0, url: URL(fileURLWithPath: "/tmp/\($0).app"))
+            }).map(\.name)
+        }
+        precondition(ranked("code", "Xcode", "Visual Studio Code") == ["Visual Studio Code", "Xcode"], "The start of a word beats its middle")
+        precondition(ranked("yt", "Bytes", "YouTube") == ["YouTube", "Bytes"], "Camel-case initials match")
+        precondition(ranked("slakc", "Slack", "Safari") == ["Slack"] && ranked("safarii", "Safari") == ["Safari"], "One typo is forgiven")
+        precondition(ranked("app store", "Store App", "App Store Connect", "App Store").first == "App Store")
+        // Scans reuse what they read until an application's files change.
+        let resume = user.appendingPathComponent("Resume.app")
+        _ = try makeApp("Resume.app", under: user, id: prefix + ".resume2", name: "Renamed")
+        precondition(ExplorerApplicationCatalog.scan(roots: [user]).contains { $0.name == "Renamed" && $0.bundleID == prefix + ".resume2" }, "An updated app is read again")
+        try manager.moveItem(at: resume, to: root.appendingPathComponent("Resume.app"))
+        precondition(!ExplorerApplicationCatalog.scan(roots: [user]).contains { $0.name == "Renamed" }, "A removed app disappears")
         let suite = "Rota.CatalogTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }

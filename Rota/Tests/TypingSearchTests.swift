@@ -8,6 +8,16 @@ import AppKit
   precondition(search.search("sfr",applications:apps).first == apps[1])
   precondition(search.search("none",applications:apps).isEmpty)
   precondition(search.search("safari",applications:Array(apps.prefix(1))).count == 1)
+  // The Rust index and the pickers' Swift matcher must rank alike.
+  let swift = RustApplicationSearch(path: "/nonexistent"); precondition(!swift.isAvailable)
+  let names = ["Google Chrome","Slack","Safari","Safari Technology Preview","Visual Studio Code","VSCode","Xcode","YouTube","Calendar","Calculator","Café 東京","File → New Tab","Chrome Remote Desktop","Page about slacking","A"]
+  let rows = names.enumerated().map { LauncherSearchRow(name: $1, id: "com.vendor.app\($0)", bias: $0 % 5 == 4 ? -400 : 0) }
+  for query in ["", " ", "a", "chrome", "chorme", "gchr", "vsc", "vscode", "yt", "tube", "cal", "slakc", "slackk", "safarii", "visual code", "studio code", "new tab", "→", "東京", "cafe", "com", "app1", "zzz", "sa te pr", String(repeating: "a", count: 80)] {
+   let rust = search.search(query, rows: rows, limit: 6)
+   precondition(rust == swift.search(query, rows: rows, limit: 6), "Rust and Swift rank '\(query)' differently")
+  }
+  func first(_ query: String) -> String? { search.search(query, rows: rows, limit: 1).first.map { names[$0.index] } }
+  precondition(first("slakc") == "Slack" && first("chorme") == "Google Chrome" && first("yt") == "YouTube")
   let live = ExplorerApplicationCatalog.scanWithStatus(); precondition(live.errors.isEmpty)
   var samples:[Double]=[]
   for i in 0..<1000 { let start=CFAbsoluteTimeGetCurrent(); _=search.search(["safari","chr","gdrive","cafe","missing"][i % 5],applications:live.applications); samples.append((CFAbsoluteTimeGetCurrent()-start)*1000) }

@@ -108,19 +108,24 @@ import Combine
                 isRefreshing = true
                 let result = await Task.detached(priority: .utility) {
                     let result = scan()
-                    if result.errors.isEmpty {
-                        _ = RustApplicationSearch.shared.search("", applications: result.applications, limit: 0)
-                    }
+                    // Fold the names here so the first keystroke does not.
+                    for app in result.applications { _ = LauncherSearchText.cached(name: app.name, id: app.bundleID) }
                     return result
                 }.value
                 guard token == generation else { continue }
                 lastAttemptAt = Date()
                 if result.errors.isEmpty {
-                    applications = result.applications
+                    // Publishing an identical list would rebuild every catalog built on it.
+                    if applications != result.applications { applications = result.applications }
                     lastRefreshedAt = lastAttemptAt
                     refreshError = nil
                 } else {
-                    // Preserve the last complete catalog on transient read failures.
+                    // One unreadable folder must neither hide the apps that were
+                    // found nor drop the ones it may contain: add, never remove.
+                    let known = Set(result.applications.map(\.id))
+                    let merged = (result.applications + applications.filter { !known.contains($0.id) })
+                        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                    if Set(merged) != Set(applications) { applications = merged }
                     refreshError = result.errors.joined(separator: "\n")
                 }
             } while pendingChange

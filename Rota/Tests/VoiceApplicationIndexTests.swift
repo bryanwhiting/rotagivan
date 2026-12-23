@@ -96,6 +96,10 @@ private final class GatedIndexScanner: @unchecked Sendable {
         precondition(index.applications.count == 4 && index.refreshError == nil)
         await index.refresh(force: true)
         precondition(index.applications.isEmpty && index.refreshError == nil, "Clean scans remove uninstalled applications")
+        let partial = VoiceApplicationIndex(scan: { .init(applications: [ExplorerApplication(bundleID: "test.found", name: "Found", url: URL(fileURLWithPath: "/Applications/Found.app"))], errors: ["One unreadable folder"]) })
+        await partial.load()
+        precondition(partial.applications.map(\.name) == ["Found"] && partial.refreshError != nil && partial.lastRefreshedAt == nil,
+                     "One unreadable folder must not hide every other application")
         let expiring = VoiceApplicationIndex(refreshInterval: 0, scan: { fixture.scan() })
         await expiring.load()
         await expiring.load()

@@ -1,6 +1,8 @@
 ---
 import VoiceCheckout from "./VoiceCheckout.astro";
 import { voicePrice } from "../pricing";
+// Until pricing.ts has a real amount there is nothing to charge "per month".
+const priced = /\d/.test(voicePrice.amount);
 ---
 
 <div class="pricing-layout">
@@ -22,7 +24,7 @@ import { voicePrice } from "../pricing";
     <span class="overline">Voice mode <span class="tag">Paid</span></span>
     <h2>Talk to your Mac</h2>
     <p class="price">
-      {voicePrice.amount}<small>{voicePrice.period}</small>
+      {priced ? <>{voicePrice.amount}<small>{voicePrice.period}</small></> : "Soon"}
     </p>
     <ul class="checklist">
       <li>Speak a command, pick from the top three matches</li>

@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /releases/
+
+Sitemap: https://rotahud.com/sitemap.xml

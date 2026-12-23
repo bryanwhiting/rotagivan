@@ -2,3 +2,27 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=()
+
+# /_astro/* is set in worker/index.js: a rule here would also mark 404s immutable.
+
+# Stable names, rarely replaced.
+/favicon.svg
+  Cache-Control: public, max-age=86400
+/apple-touch-icon.png
+  Cache-Control: public, max-age=86400
+/og.jpg
+  Cache-Control: public, max-age=86400
+/rota-tour-poster.jpg
+  Cache-Control: public, max-age=86400
+/rota-tour.mp4
+  Cache-Control: public, max-age=86400
+
+# Pages: a minute, so a page fetched on hover is still there for the click.
+/
+  Cache-Control: public, max-age=60
+/download/
+  Cache-Control: public, max-age=60
+/pricing/
+  Cache-Control: public, max-age=60
+/changelog/
+  Cache-Control: public, max-age=60

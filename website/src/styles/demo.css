@@ -1,4 +1,15 @@
 /* The previous fake-desktop demo (src/components/Demo.astro), kept for the tour video recorder. */
+:root {
+  --hud: #1a1a1c;
+  --hud-2: #26262a;
+  --hud-line: rgba(255, 255, 255, 0.09);
+  --hud-text: #f2f2f4;
+  --hud-muted: #9d9da3;
+  --glass: rgba(148, 204, 255, 0.3);
+  --glass-edge: rgba(148, 204, 255, 0.7);
+  --glass-text: #b9e0ff;
+}
+.text-button { border: 0; background: none; padding: 6px 0; color: var(--accent-ink); cursor: pointer; }
 /* Demo: a fake desktop with the HUD wheel. The HUD is always dark, like the app. */
 .demo-shell {
   margin: 32px auto 0;

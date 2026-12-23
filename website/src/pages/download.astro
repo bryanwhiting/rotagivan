@@ -7,6 +7,8 @@ import Icon from "../components/Icon.astro";
 <Layout
   title="Download Rota for Mac"
   description="Download the latest Rota for macOS. Open the disk image, drag Rota to Applications, and grant Accessibility."
+  manifest="/latest.json"
+  lit={1}
 >
   <div class="wrap narrow page">
     <section class="page-head">
@@ -23,13 +25,9 @@ import Icon from "../components/Icon.astro";
         <img class="app-icon" src="/favicon.svg" width="64" height="64" alt="" />
         <div>
           <h2>Rota</h2>
-          <p>A radial HUD for your Mac. <span data-published hidden></span></p>
+          <p>A radial HUD for your Mac.<span data-published>Latest release</span></p>
         </div>
         <DownloadButton withVersion variant="large" label="Download Rota" />
-      </div>
-      <div class="whats-new" data-whats-new hidden>
-        <h3>What’s new in <span data-whats-new-version></span></h3>
-        <ul class="notes" data-whats-new-list></ul>
       </div>
       <p class="app-card-foot">
         <span>Free · Voice mode is an optional paid extra</span>
@@ -75,6 +73,18 @@ import Icon from "../components/Icon.astro";
         them. To update now, click <b>Get latest</b> at the bottom of the
         Settings sidebar.
       </p>
+    </section>
+
+    <section class="page-section" aria-labelledby="new-heading">
+      <h2 id="new-heading">What’s new<span data-whats-new-version></span></h2>
+      <div class="card whats-new" data-whats-new aria-busy="true">
+        <div class="skeleton" aria-hidden="true">
+          <span class="bar" style="width:92%"></span>
+          <span class="bar" style="width:74%"></span>
+          <span class="bar" style="width:56%"></span>
+        </div>
+      </div>
+      <noscript><p class="note">The notes for every build are in <a href="/releases.json">releases.json</a>.</p></noscript>
     </section>
 
     <section class="page-section verify" aria-labelledby="verify-heading">
@@ -147,8 +157,41 @@ import Icon from "../components/Icon.astro";
 <script>
   import { getLatest, absoluteUrl, fileName, releaseDate, releaseNotes } from "../scripts/latest";
 
+  const whatsNew = document.querySelector<HTMLElement>("[data-whats-new]")!;
+
+  /** Stands in for the notes when they are slow, missing or empty; late notes replace it. */
+  function showFallback() {
+    const text = document.createElement("p");
+    const link = document.createElement("a");
+    link.href = "/changelog/";
+    link.textContent = "changelog";
+    text.append("What changed in each build is in the ", link, ".");
+    whatsNew.replaceChildren(text);
+    whatsNew.setAttribute("aria-busy", "false");
+  }
+  const slow = setTimeout(showFallback, 4000);
+
   getLatest().then((m) => {
+    clearTimeout(slow);
+    const notes = m ? releaseNotes(m) : [];
+    if (m && notes.length) {
+      const list = document.createElement("ul");
+      list.className = "notes";
+      list.append(
+        ...notes.map((note) => {
+          const item = document.createElement("li");
+          item.textContent = note;
+          return item;
+        }),
+      );
+      whatsNew.replaceChildren(list);
+      whatsNew.setAttribute("aria-busy", "false");
+      document.querySelector("[data-whats-new-version]")!.textContent = ` in ${m.version}`;
+    } else {
+      showFallback();
+    }
     if (!m) return;
+
     if (m.notarized) document.querySelector("[data-gatekeeper-step]")?.remove();
 
     const name = fileName(m.url);
@@ -162,25 +205,7 @@ import Icon from "../components/Icon.astro";
       zip.textContent = fileName(m.zip.url);
     }
 
-    const published = document.querySelector<HTMLElement>("[data-published]");
     const date = releaseDate(m.publishedAt);
-    if (published && date) {
-      published.textContent = `Released ${date}.`;
-      published.hidden = false;
-    }
-
-    const notes = releaseNotes(m);
-    const whatsNew = document.querySelector<HTMLElement>("[data-whats-new]");
-    if (whatsNew && notes.length) {
-      whatsNew.querySelector("[data-whats-new-version]")!.textContent = m.version;
-      whatsNew.querySelector("[data-whats-new-list]")!.replaceChildren(
-        ...notes.map((note) => {
-          const item = document.createElement("li");
-          item.textContent = note;
-          return item;
-        }),
-      );
-      whatsNew.hidden = false;
-    }
+    if (date) document.querySelector("[data-published]")!.textContent = `Released ${date}`;
   });
 </script>

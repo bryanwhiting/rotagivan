@@ -1,0 +1,21 @@
+---
+// The backdrop behind an inner page's heading: the home wallpaper's sky with a
+// large Air wheel in it. Static SVG and CSS, decorative. The sector is
+// tilePath(0, 8) from the app's geometry (Rota/ExplorerAppearance.swift).
+interface Props {
+  /** Which of the eight tiles is lit, clockwise from the top. */
+  lit?: number;
+}
+const { lit = 1 } = Astro.props;
+const sector =
+  "M117.07 17.46A139 139 0 0 1 186.93 17.46A10 10 0 0 1 193.87 30.40L179.15 73.14A10 10 0 0 1 167.59 79.66A74 74 0 0 0 136.41 79.66A10 10 0 0 1 124.85 73.14L110.13 30.40A10 10 0 0 1 117.07 17.46Z";
+---
+
+<div class="sky" aria-hidden="true">
+  <svg viewBox="0 0 304 304" focusable="false">
+    <defs><path id="sky-tile" d={sector}></path></defs>
+    <circle class="sky-disk" cx="152" cy="152" r="151"></circle>
+    {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => <use href="#sky-tile" class:list={[{ lit: i === lit }]} transform={`rotate(${i * 45} 152 152)`} />)}
+    <circle class="sky-hub" cx="152" cy="152" r="27"></circle>
+  </svg>
+</div>

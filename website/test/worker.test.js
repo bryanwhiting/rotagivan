@@ -353,3 +353,50 @@ test("release ordering falls back to version, then build, when dates are missing
   const dated = sorted.filter((r) => r.publishedAt).map((r) => r.version);
   assert.deepEqual(dated, ["0.9.0", "1.0.0"], "a later publishedAt wins over a higher version");
 });
+
+test("the tour video answers byte ranges, for Safari and for seeking", async () => {
+  const ASSETS = {
+    fetch: async (request) =>
+      new URL(request.url).pathname === "/rota-tour.mp4"
+        ? new Response("0123456789", { headers: { "content-type": "video/mp4", "content-length": "10", etag: '"v1"' } })
+        : new Response("page", { headers: { "content-type": "text/html" } }),
+  };
+  const { env } = await makeEnv({ ASSETS });
+  const get = (range, headers = {}) => call(env, "/rota-tour.mp4", { headers: { ...(range ? { range } : {}), ...headers } });
+
+  const probe = await get("bytes=0-1");
+  assert.equal(probe.status, 206);
+  assert.equal(probe.headers.get("content-range"), "bytes 0-1/10");
+  assert.equal(probe.headers.get("content-length"), "2");
+  assert.equal(probe.headers.get("content-type"), "video/mp4");
+  assert.equal(await probe.text(), "01");
+  assert.equal(await (await get("bytes=7-")).text(), "789");
+  assert.equal(await (await get("bytes=-3")).text(), "789");
+  const clamped = await get("bytes=8-99");
+  assert.equal(clamped.headers.get("content-range"), "bytes 8-9/10");
+  assert.equal(await (await get("bytes=2-3", { "if-range": '"v1"' })).text(), "23");
+
+  const beyond = await get("bytes=10-");
+  assert.equal(beyond.status, 416);
+  assert.equal(beyond.headers.get("content-range"), "bytes */10");
+
+  // No range, a changed file, and ranges we do not serve all get the whole file.
+  for (const response of [await get(), await get("bytes=0-1", { "if-range": '"v0"' }), await get("bytes=0-1,4-5"), await get("bytes=5-2")]) {
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("accept-ranges"), "bytes");
+    assert.equal(await response.text(), "0123456789");
+  }
+  const page = await call(env, "/pricing/", { headers: { range: "bytes=0-1" } });
+  assert.equal(page.status, 200);
+  assert.equal(page.headers.get("accept-ranges"), null);
+});
+
+test("hashed assets are cached for a year, but a missing one is not", async () => {
+  const status = { "/_astro/a.js": 200, "/_astro/b.js": 304, "/_astro/gone.js": 404 };
+  const ASSETS = { fetch: async (request) => new Response(null, { status: status[new URL(request.url).pathname] }) };
+  const { env } = await makeEnv({ ASSETS });
+  const cache = async (path) => (await call(env, path)).headers.get("cache-control");
+  assert.equal(await cache("/_astro/a.js"), "public, max-age=31536000, immutable");
+  assert.equal(await cache("/_astro/b.js"), "public, max-age=31536000, immutable");
+  assert.equal(await cache("/_astro/gone.js"), "no-store");
+});

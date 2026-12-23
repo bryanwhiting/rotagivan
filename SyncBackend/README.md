@@ -24,7 +24,8 @@ Database queries derive the user ID from that session, never from request data.
   no CORS/cookie authentication, no credential/body logging, no-store responses.
 - Since app 1.1.248 the `password` field the app sends is a 64-hex login
   secret derived on the Mac from the real password (PBKDF2 + HKDF); the real
-  password never reaches the service. Settings arrive as `rota-e2ee-settings-v1:`
+  password reaches the service only when that login is refused, as a fallback for
+  accounts created before 1.1.248. Settings arrive as `rota-e2ee-settings-v1:`
   ciphertext sealed under a sibling key the service never sees, so the
   operator can read D1 but not the settings. See `docs/sync.md`.
 

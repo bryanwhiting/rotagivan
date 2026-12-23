@@ -34,6 +34,9 @@ copy or paste it, or go back to earlier settings under **Restore**.
 
 ## Settings file
 
+Update Rota on every Mac before sharing a file: versions before 1.1.256 cannot
+read this format.
+
 The file lists each profile once. Edit it in any editor and Rota loads it as
 you save. Rota rewrites the file when you change something in the app, so YAML
 comments are not kept. A misspelled setting is reported by name and the file is
@@ -48,11 +51,15 @@ rebase is unfinished or no branch is checked out, and says so.
 
 ## Cloud sync
 
-The password never leaves the Mac. PBKDF2-HMAC-SHA256 (600 000 rounds, salted
+Rota signs in with a key derived from the password, not the password itself. PBKDF2-HMAC-SHA256 (600 000 rounds, salted
 with the email) makes a master key, and HKDF derives two keys from it: the
 *login secret*, which the server sees and hashes again, and the *settings key*,
 which seals the document with AES-GCM. The revision number is authenticated, so
 an old copy cannot be passed off as a new one. There is no password reset.
+
+One exception: if that sign-in is refused, Rota tries once more with the password
+as typed, over HTTPS, because accounts made before 1.1.248 still use it. It then
+moves the account to the derived key.
 
 Logins last 30 days and renew themselves with the saved key. Rota asks for the
 password again only when it was changed on another Mac.

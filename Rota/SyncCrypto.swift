@@ -4,12 +4,13 @@ import Foundation
 
 /// Cloud sync encryption, from first principles.
 ///
-/// One secret, the account password, never leaves this Mac. A slow KDF turns it
+/// One secret, the account password, stays on this Mac (except for the sign-in
+/// fallback for accounts older than 1.1.248). A slow KDF turns it
 /// into a 256-bit master key; two independent subkeys are derived from that:
 ///
 /// - the **login secret**, which is what the server receives as the account
-///   "password" (and hashes again with scrypt). The server never sees the real
-///   password, so it can never derive the encryption key;
+///   "password" (and hashes again with scrypt). Without the real password
+///   it cannot derive the encryption key;
 /// - the **settings key**, which seals the whole settings document with AES-GCM.
 ///
 /// Any Mac that knows the email and password can decrypt. There is no device

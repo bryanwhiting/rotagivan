@@ -16,6 +16,7 @@ enum MCPBridgeEndpoint {
         "{\n  \"mcpServers\": {\n    \"rota\": {\n      \"command\": \"\(helperPath)\"\n    }\n  }\n}"
     }
     static let unavailableMessage = "Rota is not accepting agent connections. Open Rota, go to General › Agents (MCP), and turn on “Allow local agents (MCP)”."
+    static let noAnswerMessage = "Rota did not answer. Make sure the app is running and try again."
 }
 
 /// Raw POSIX socket helpers so both processes share one framing and peer check.
@@ -95,7 +96,7 @@ enum MCPBridgeClient {
               let line = MCPSocket.readLine(descriptor, limit: MCPBridgeEndpoint.maximumResponseBytes),
               let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
               let ok = object["ok"] as? Bool, let text = object["text"] as? String else {
-            return (false, "Rota did not answer. Make sure the app is running and try again.")
+            return (false, MCPBridgeEndpoint.noAnswerMessage)
         }
         return (ok, text)
     }

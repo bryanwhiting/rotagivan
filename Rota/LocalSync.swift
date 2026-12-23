@@ -222,28 +222,53 @@ struct GitRunner: Sendable {
         environment["GIT_ASKPASS"] = "/usr/bin/true"
         environment["SSH_ASKPASS_REQUIRE"] = "never"
         process.environment = environment
-        let output = Pipe(), errors = Pipe()
-        process.standardOutput = output; process.standardError = errors
+        let limit = timeout
+        // Waiting happens on a plain thread: `waitUntilExit` needs a run loop and
+        // can miss the exit, and hang for good, on a Swift concurrency thread.
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(with: Result { try Self.wait(for: process, limit: limit, name: arguments.first ?? "") })
+            }
+        }
+    }
+    private static func wait(for process: Process, limit: TimeInterval, name: String) throws -> String {
+        // Both pipes are read while git runs: a settings file is larger than a
+        // pipe buffer, and git would wait forever for somebody to read the rest.
+        let output = PipeReader(), errors = PipeReader(), exited = DispatchSemaphore(value: 0)
+        process.standardOutput = output.pipe; process.standardError = errors.pipe
         process.standardInput = FileHandle.nullDevice
+        process.terminationHandler = { _ in exited.signal() }
         try process.run()
-        // Drain both pipes while git runs: a settings file is larger than a pipe
-        // buffer, and git would wait forever for somebody to read the rest.
-        async let outData = Self.drain(output), errData = Self.drain(errors)
-        let deadline = Date().addingTimeInterval(timeout)
-        while process.isRunning, Date() < deadline { try? await Task.sleep(nanoseconds: 50_000_000) }
-        if process.isRunning { process.terminate(); _ = await (outData, errData); throw SettingsFile.Failure.git("git \(arguments.first ?? "") timed out after \(Int(timeout)) s.") }
-        let (outBytes, errBytes) = await (outData, errData)
-        process.waitUntilExit()
-        let out = String(decoding: outBytes, as: UTF8.self), err = String(decoding: errBytes, as: UTF8.self)
+        if exited.wait(timeout: .now() + limit) == .timedOut {
+            process.terminate()
+            if exited.wait(timeout: .now() + 2) == .timedOut { kill(process.processIdentifier, SIGKILL) }
+            throw SettingsFile.Failure.git("git \(name) timed out after \(Int(limit)) s.")
+        }
+        let out = output.finish(), err = errors.finish()
         guard process.terminationStatus == 0 else {
             throw SettingsFile.Failure.git((err + out).trimmingCharacters(in: .whitespacesAndNewlines))
         }
         return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
-    private static func drain(_ pipe: Pipe) async -> Data {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async { continuation.resume(returning: pipe.fileHandleForReading.readDataToEndOfFile()) }
+}
+private final class PipeReader: @unchecked Sendable {
+    let pipe = Pipe()
+    private let lock = NSLock(), closed = DispatchSemaphore(value: 0)
+    private var data = Data()
+    init() {
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let chunk = handle.availableData
+            guard let self else { handle.readabilityHandler = nil; return }
+            if chunk.isEmpty { handle.readabilityHandler = nil; closed.signal() }
+            else { lock.withLock { self.data.append(chunk) } }
         }
+    }
+    deinit { pipe.fileHandleForReading.readabilityHandler = nil }
+    /// Everything git printed. A helper git leaves running, such as a shared ssh
+    /// connection, can hold the pipe open, so this does not wait for long.
+    func finish() -> String {
+        _ = closed.wait(timeout: .now() + 2)
+        return lock.withLock { String(decoding: data, as: UTF8.self) }
     }
 }
 

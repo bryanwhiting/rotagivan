@@ -225,6 +225,14 @@ struct RotaSelect<Value: Hashable>: View {
 
     private var current: RotaOption<Value>? { options.first { $0.value == selection } }
 
+    /// Only the widest title is laid out to size the trigger: a hidden label per
+    /// option cost about 3 ms for each key list.
+    private var widestTitle: String? {
+        let font = NSFont.systemFont(ofSize: RotaTokens.fontSize(controlSize))
+        return options.map { ($0.title, ($0.title as NSString).size(withAttributes: [.font: font]).width) }
+            .max { $0.1 < $1.1 }?.0
+    }
+
     var body: some View {
         HStack(spacing: RotaTokens.Space.m) {
             if showsTitle { Text(title).lineLimit(1).fixedSize() }
@@ -241,7 +249,7 @@ struct RotaSelect<Value: Hashable>: View {
                 }
                 ZStack(alignment: .leading) {
                     // Size to the widest choice so the trigger never jumps.
-                    ForEach(options) { option in Text(option.title).lineLimit(1).hidden() }
+                    if let widestTitle { Text(widestTitle).lineLimit(1).hidden() }
                     Text(current?.title ?? placeholder).lineLimit(1)
                         .foregroundStyle(current == nil ? Color.secondary : Color.primary)
                 }

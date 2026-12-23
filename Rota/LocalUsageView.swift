@@ -51,7 +51,7 @@ struct LocalUsageView: View {
                     .accessibilityIdentifier("activity-tracking-toggle")
             }.padding(24)
             Divider()
-            if !activity.enabled {
+            if !activity.enabled && !(section == "Apps" ? activity.report.apps.isEmpty : commandRows.isEmpty) {
                 Label("Opt in to Screen Time settings to see computer usage insights", systemImage: "hand.raised")
                     .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 24).padding(.top, 16)
             }

@@ -4,7 +4,9 @@ This note covers how the settings window is laid out and which shared components
 
 ## Navigation
 
-- There is one sidebar, with one row per section: Devices, HUD, Actions, Voice mode, Pointer & scrolling, General, Sync & backup. Legacy section names such as "Hotkeys" or "Profiles" still redirect in `ContentView.init`.
+- There is one sidebar, with one row per section: Devices, HUD, Actions, Voice mode, Pointer & scrolling, General, Sync & backup. Small headings split them into the selected profile's pages and the app's own (General, Sync & backup). Legacy section names such as "Hotkeys" or "Profiles" still redirect in `SettingsSection.named`.
+- **Search settings (⌘F)** sits above the rows. Results replace the rows while you type; ↑/↓ and Return choose, Escape cancels. A result opens its page, scrolls to the control and tints it briefly, or opens the HUD pane that holds it. To make a control findable, add a `SettingsDestination` and put `.settingsAnchor(_:)` on the control. From the icon rail, search shows the full sidebar until it ends.
+- Each control has one home. Another page may link to it, but does not repeat it.
 - **The user controls whether the sidebar is collapsed.** A sidebar button at the far left of the header switches between the full sidebar (icon and label, 196 pt) and an icon rail (56 pt). The choice persists in `@AppStorage("settings.sidebarCollapsed")`. The shortcut is ⌃⌘S. The HUD page no longer collapses the sidebar automatically. Icon-rail rows show the section name as a tooltip.
 - Each section has a shortcut, ⌘1 to ⌘7, in sidebar order. Rows keep `settings-section-<name>` identifiers and the selected trait.
 - The header shows where you are: the "ROTA" overline and the current section title. Ordinary pages no longer repeat that title in large type. Each page starts with its one-line description, which keeps the `settings-page-heading` identifier, so top-alignment checks still apply.

@@ -85,7 +85,7 @@ struct SettingsDestination: Identifiable, Equatable {
 
         .init(title: "Sync", section: .sync, keywords: "cloud account sign in password local file git encrypted", anchor: "sync.home"),
         .init(title: "API keys", section: .sync, keywords: "openai openrouter token secret", anchor: "sync.home"),
-        .init(title: "Export or import settings", section: .sync, keywords: "yaml backup copy file undo", anchor: "sync.configuration"),
+        .init(title: "Load or save settings", section: .sync, keywords: "yaml export import backup copy paste file undo restore", anchor: "sync.configuration"),
         .init(title: "Restore defaults", section: .sync, keywords: "reset factory", anchor: "sync.configuration")
     ]
 

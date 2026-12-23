@@ -9,6 +9,8 @@ import Foundation
     @Published private(set) var isListening = false
     @Published private(set) var error: String?
     @Published private(set) var lastRequest: Date?
+    /// The MCP client that most recently connected, as it named itself.
+    @Published private(set) var lastClient: String?
 
     private let defaults: UserDefaults
     private let socketURL: URL
@@ -69,6 +71,9 @@ import Foundation
         if descriptor >= 0 { unlink(socketURL.path) }
         descriptor = -1
         isListening = false
+        error = nil
+        lastRequest = nil
+        lastClient = nil
     }
 
     private func listen() throws -> Int32 {
@@ -127,6 +132,20 @@ import Foundation
     /// so they persist, encrypt and sync like any Settings edit.
     func perform(_ tool: String, arguments: [String: Any]) -> (ok: Bool, text: String) {
         guard isEnabled else { return (false, MCPBridgeEndpoint.unavailableMessage) }
+        switch tool {
+        case "hello":
+            // `rota-mcp` sends this when an MCP client connects. The name is
+            // only a label the client chose, never an identity to trust.
+            let name = (arguments["client"] as? String ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            if !name.isEmpty { lastClient = String(name.prefix(40)) }
+            lastRequest = Date()
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+            return (true, MCPSettingsTools.render(["app": "Rota", "version": version]))
+        case "tools/list":
+            // Lets a script that speaks to the socket directly discover tools.
+            return (true, MCPSettingsTools.render(["tools": MCPToolCatalog.tools]))
+        default: break
+        }
         guard let store else { return (false, "Rota is still starting. Try again in a moment.") }
         lastRequest = Date()
         let tools = MCPSettingsTools(applications: applications())

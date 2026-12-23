@@ -80,7 +80,6 @@ import SwiftUI
         let drag = views(host).compactMap { $0 as? AccessibilityAppDragView }.first!
         precondition(drag.appURL == fixture.standardizedFileURL)
         _ = find("accessibility-app-drag")
-        _ = find("accessibility-check-again")
         try capture("accessibility-waiting")
         press("accessibility-open-settings")
         precondition(settingsRequests == 1 && state.settingsOpenFailed)
@@ -88,7 +87,8 @@ import SwiftUI
         precondition(revealed == fixture.standardizedFileURL)
         try capture("accessibility-settings-fallback")
         permission = true
-        press("accessibility-check-again")
+        state.refresh() // The guide polls; there is no button to press.
+        settle()
         precondition(state.trusted && grants == 1)
         state.refresh(); state.startMonitoring()
         precondition(grants == 1, "Repeated checks must not reconnect repeatedly")

@@ -205,23 +205,18 @@ struct AccessibilitySetupView: View {
                     Text("Step 1 of 2 · Accessibility").font(.callout).foregroundStyle(.secondary)
                 }
             }
-            Text("Accessibility lets Rota run your shortcuts, control the pointer, and arrange windows when you use an action.")
+            Text("Lets Rota read swipes, run shortcuts and arrange windows.")
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
-            VStack(alignment: .leading, spacing: 14) {
-                step("1", title: "Open Accessibility settings", detail: "Keep this guide beside System Settings.")
-                Button("Open Accessibility Settings", action: openSettings)
-                    .buttonStyle(.rotaPrimary)
-                    .accessibilityIdentifier("accessibility-open-settings")
-                step("2", title: "Drag Rota into the list", detail: "Drag the app below into the Accessibility app list.")
-                if let url = appURL {
-                    AccessibilityAppDragTile(appURL: url).frame(height: 82)
-                    Button("Show in Finder", action: revealApp)
-                        .buttonStyle(.rotaLink).accessibilityIdentifier("accessibility-show-finder")
-                } else {
-                    Text("Open your installed Rota app to drag it from this guide. You can also use + in System Settings to select it.")
-                        .font(.callout).foregroundStyle(.secondary)
+            if !state.trusted {
+                VStack(alignment: .leading, spacing: 14) {
+                    step("1", title: "Open Accessibility settings", detail: "This guide stays beside System Settings.")
+                    step("2", title: "Turn on Rota", detail: "Not in the list? Drag the app below into it, or use +.")
+                    if let url = appURL {
+                        AccessibilityAppDragTile(appURL: url).frame(height: 82)
+                        Button("Show in Finder", action: revealApp)
+                            .buttonStyle(.rotaLink).accessibilityIdentifier("accessibility-show-finder")
+                    }
                 }
-                step("3", title: "Turn on Rota", detail: "Enable its switch. macOS may ask you to authenticate. If it’s already listed, just turn it on.")
             }
             if state.settingsOpenFailed {
                 Text("Open System Settings → Privacy & Security → Accessibility manually.")
@@ -231,26 +226,24 @@ struct AccessibilitySetupView: View {
             HStack(spacing: 8) {
                 Image(systemName: state.trusted ? "checkmark.circle.fill" : "circle.dotted")
                     .foregroundStyle(state.trusted ? Color.green : Color.secondary)
-                Text(state.trusted ? "Accessibility is enabled" : "Waiting for permission…")
+                Text(state.trusted ? "Accessibility is on" : "Waiting. This moves on by itself.")
                     .font(.callout.weight(.medium))
                     .accessibilityIdentifier("accessibility-permission-status")
             }
-            Text(state.trusted ? "Permission is ready. Continue to choose your input." : "We’ll detect access and continue automatically. If dragging isn’t convenient, use + in System Settings to choose Rota.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
-                if !state.trusted {
-                    Button("Check again") { state.refresh() }
-                        .accessibilityIdentifier("accessibility-check-again")
-                }
-                Spacer()
                 if state.trusted {
+                    Spacer()
                     Button("Continue") { state.step = .trackpad }
                         .keyboardShortcut(.defaultAction).buttonStyle(.rotaPrimary)
                         .accessibilityIdentifier("onboarding-continue")
                 } else {
                     Button("Set up later", action: close)
-                        .keyboardShortcut(.defaultAction).buttonStyle(.rotaPrimary)
+                        .keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("accessibility-close")
+                    Spacer()
+                    Button("Open Accessibility Settings", action: openSettings)
+                        .keyboardShortcut(.defaultAction).buttonStyle(.rotaPrimary)
+                        .accessibilityIdentifier("accessibility-open-settings")
                 }
             }
         }
@@ -264,27 +257,23 @@ struct AccessibilitySetupView: View {
                 Text("Make your next move.").font(.title2.weight(.semibold))
                 Text("Step 2 of 2 · Your input").font(.callout).foregroundStyle(.secondary)
             }
-            Label("Accessibility is enabled", systemImage: "checkmark.circle.fill")
-                .font(.callout).foregroundStyle(.green)
-            Text("Use a built-in or Magic Trackpad to open your HUD and run gesture actions.")
-                .font(.callout).fixedSize(horizontal: false, vertical: true)
             Toggle("Enable Apple trackpad gestures", isOn: Binding(
                 get: { state.input.actionsEnabled }, set: { state.setAppleInput($0) }))
                 .toggleStyle(.rotaSwitch)
                 .accessibilityIdentifier("onboarding-apple-input")
-            Text("Turns on “Allow Apple input on this Mac” and Apple actions in this profile. This Mac’s input choice is not synced.")
+            Text("For built-in and Magic Trackpads. This choice stays on this Mac.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 8) {
                 Text(state.input.appEnabled ? state.input.status : "Rota is disabled. Enable it in General to use gestures.")
                     .font(.callout.weight(.medium))
                     .accessibilityIdentifier("onboarding-input-status")
-                Text(state.input.actionsEnabled ? "Try a quick two-finger tap with both fingers close together. Lift without pressing down. The result follows your configured tap action." : "Only using Navigator or keyboard shortcuts? You can skip Apple gestures and enable them later in Devices.")
+                Text(state.input.actionsEnabled ? "Open the HUD, flick one finger toward a tile, then lift." : "Only using Navigator or keyboard shortcuts? Skip this; it stays available in Devices.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-            Text("Apple trackpad support is experimental. Native pointing and scrolling stay under macOS control.")
+            Text("Experimental. macOS keeps control of pointing and scrolling.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             HStack {

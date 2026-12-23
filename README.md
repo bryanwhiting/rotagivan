@@ -987,9 +987,21 @@ renormalization is performed by import or reset.
 
 Run all regression checks with `zsh Rota/test.sh` (isolated test preferences).
 
+## First launch
+
+Setup has one screen before the first swipe: pick a trackpad, press **Open
+System Settings** and turn on Rota. The window notices the grant, reconnects
+input and moves on by itself. Then press the HUD shortcut and flick toward a
+tile; that first swipe completes setup. Input Monitoring is requested only for
+a Navigator. Macro packs are an optional last step.
+
+On a second Mac, choose **Already use Rota on another Mac?** to sign in to
+cloud sync or pick the folder that holds your `settings.yaml`. Reopen setup
+from **General → Show welcome tour…**.
+
 ## Accessibility onboarding
 
-When Accessibility is missing, Rota opens a small setup guide instead of
+On later launches, when Accessibility is missing, Rota opens a small setup guide instead of
 only displaying the system permission prompt. Choose **Open Accessibility
 Settings**, drag the **Rota.app** tile into the app list, then enable its
 switch. The guide stays visible beside System Settings. The tile carries the

@@ -1,11 +1,11 @@
 import AppKit
 import SwiftUI
 
-/// Renders every welcome-tour step with injected state: no permission prompts,
+/// Renders every setup step with injected state: no permission prompts,
 /// no live input, no network, no Keychain. Checks identifiers, live status,
 /// navigation, persistence and the pack import.
 @main struct OnboardingUISmoke {
-    @MainActor static func main() throws {
+    @MainActor static func main() async throws {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
         NSApp.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
@@ -27,6 +27,8 @@ import SwiftUI
         var trusted = false
         var inputMonitoring: Bool? = nil
         var hudVisible = false
+        var reconnects = 0
+        var problem: String? = nil
         var accessibilityOpens = 0, inputMonitoringOpens = 0
         var appliedDevices: [GestureDevice] = []
         var importedPacks: [[String]] = []
@@ -46,18 +48,24 @@ import SwiftUI
             importedPacks.append(chosen.map(\.name))
             return OnboardingEnvironment.importPacks(chosen, into: store)
         }
-        environment.appURL = nil
-        environment.hudShortcut = OnboardingEnvironment.hudShortcut(store.settings)
-        environment.gestureSummary = OnboardingEnvironment.gestureSummary(store.settings)
+        environment.appURL = output.appendingPathComponent("Rota.app")
+        environment.hudShortcut = { OnboardingEnvironment.hudShortcut(store.settings) }
+        environment.inputProblem = { _ in problem }
+        environment.reconnect = { reconnects += 1 }
         environment.pollInterval = 3600 // Tests drive refresh() by hand.
-        precondition(environment.hudShortcut == "Option+Space", "Default launcher label: \(environment.hudShortcut)")
-        precondition(environment.gestureSummary.count == 3 && environment.gestureSummary[0].gesture == "One-finger tap")
+        precondition(environment.hudShortcut() == "Option+Space", "Default launcher label: \(environment.hudShortcut() ?? "nil")")
+        var rebound = store.settings
+        rebound.actionBindings = [ActionBinding(trigger: BindingTrigger(keyboard: RecordedShortcut(keyCode: 40, modifiers: 1 << 20, keyLabel: "K")),
+            action: BindingAction(kind: .hudLayer, hudPath: [], name: "Main HUD"))]
+        precondition(OnboardingEnvironment.hudShortcut(rebound) == "Cmd+K", "A custom launcher is named")
+        rebound.actionBindings = [.defaultVoiceLauncher]
+        precondition(OnboardingEnvironment.hudShortcut(rebound) == nil, "A missing launcher is never invented")
 
         precondition(OnboardingModel.shouldPresent(defaults: defaults), "A fresh install shows the tour")
         let model = OnboardingModel(defaults: defaults, environment: environment)
         var dismissed = 0
         model.onDismiss = { dismissed += 1 }
-        precondition(model.step == .welcome && model.isFirst && !model.isLast)
+        precondition(model.step == .start && model.isFirst && !model.isLast)
         precondition(model.selectedPackIDs == starterIDs && starterIDs.count == 3, "Only the starter packs start checked: \(model.selectedPackIDs)")
 
         func elements(_ object: Any) -> [AnyObject] {
@@ -74,7 +82,7 @@ import SwiftUI
                 return [element.accessibilityLabel?(), value].compactMap { $0 }
             }
         }
-        func render(_ name: String, check: (NSView) -> Void) {
+        func render(_ name: String, model: OnboardingModel, sync: SettingsSync, check: (NSView) -> Void) {
             let host = NSHostingView(rootView: OnboardingView(model: model, sync: sync).defaultAppStorage(defaults))
             let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: OnboardingView.width, height: OnboardingView.height),
                 styleMask: [.titled], backing: .buffered, defer: false)
@@ -91,6 +99,8 @@ import SwiftUI
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
             model.stopMonitoring() // The controller does this from windowWillClose.
         }
+        func render(_ name: String, check: (NSView) -> Void) { render(name, model: model, sync: sync, check: check) }
+        func swipe() { NotificationCenter.default.post(name: .hudSwipeSelected, object: nil) }
         func expect(_ host: NSView, step: OnboardingStep) {
             let ids = identifiers(host)
             precondition(ids.contains(step.identifier), "Step content carries \(step.identifier): \(ids)")
@@ -110,91 +120,148 @@ import SwiftUI
             precondition(labels(host).contains(model.progressLabel), "Progress dots announce \(model.progressLabel): \(labels(host))")
         }
 
-        // 1 Welcome
-        render("1-welcome") { host in
-            expect(host, step: .welcome)
-            precondition(identifiers(host).contains("onboarding-tour-skip"), "Skip is offered before the last step")
-            precondition(labels(host).contains { $0.contains("Option+Space") }, "The welcome step names the launcher shortcut")
+        // 1 Set up: one screen, one permission.
+        render("1-start") { host in
+            expect(host, step: .start)
+            let ids = identifiers(host), text = labels(host)
+            for id in ["onboarding-tour-skip", "onboarding-device-apple", "onboarding-device-navigator",
+                       "onboarding-accessibility-status", "onboarding-transfer-open"] {
+                precondition(ids.contains(id), "Start has \(id): \(ids)")
+            }
+            precondition(text.contains("Open System Settings"), "The one button asks for access: \(text)")
+            precondition(!ids.contains("onboarding-input-monitoring-status") && !text.contains { $0.contains("Microphone") },
+                "Permissions nobody needs yet are not mentioned")
         }
         precondition(!model.isMonitoring, "Polling is stopped between renders")
 
-        // 2 Permissions: live status, no prompts.
-        model.next()
-        precondition(model.step == .permissions)
-        render("2-permissions-missing") { host in
-            expect(host, step: .permissions)
-            let ids = identifiers(host)
-            for id in ["onboarding-accessibility-status", "onboarding-accessibility-open", "onboarding-input-monitoring-status",
-                       "onboarding-input-monitoring-open", "onboarding-microphone-status"] {
-                precondition(ids.contains(id), "Permissions step has \(id): \(ids)")
-            }
-            let text = labels(host)
-            precondition(text.contains { $0.contains("Not enabled") }, "Accessibility reads as missing: \(text)")
-            precondition(text.contains { $0.contains("Not asked yet") }, "Input Monitoring reads as unknown")
-            precondition(text.contains { $0.contains("Later") }, "Microphone is deferred")
-        }
-        model.openAccessibilitySettings(); model.openInputMonitoringSettings()
-        precondition(accessibilityOpens == 1 && inputMonitoringOpens == 1 && !model.accessibilityOpenFailed)
-        model.openAccessibilitySettings()
-        precondition(model.accessibilityOpenFailed, "A failed open shows the manual path")
-        trusted = true; inputMonitoring = true
-        model.refresh()
-        precondition(model.accessibility.trusted && model.inputMonitoring == true)
-        render("2-permissions-granted") { host in
-            let text = labels(host)
-            precondition(text.filter { $0.contains("Enabled") }.count >= 2, "Both permissions read as enabled: \(text)")
-            precondition(!text.contains { $0.contains("Not enabled") })
-        }
+        // A grant before the button is pressed never switches input on by itself.
+        trusted = true; model.refresh()
+        precondition(model.step == .start && appliedDevices.isEmpty && reconnects == 1)
+        trusted = false; model.refresh()
 
-        // 3 Trackpad: the choice applies on Continue and persists.
-        model.next()
-        precondition(model.step == .trackpad && model.device == .apple)
-        render("3-trackpad") { host in
-            expect(host, step: .trackpad)
+        // Second Mac: a side route that returns to the same step.
+        model.showTransfer()
+        precondition(sync.mode == nil)
+        render("1-transfer") { host in
             let ids = identifiers(host)
-            precondition(ids.contains("onboarding-device-apple") && ids.contains("onboarding-device-navigator"))
-        }
-        model.device = .navigator
-        model.next()
-        precondition(appliedDevices == [.navigator], "Continue applies the device once: \(appliedDevices)")
-        precondition(defaults.string(forKey: OnboardingModel.deviceKey) == "navigator")
-
-        // 4 Try it: the HUD opening is detected through the injected probe.
-        precondition(model.step == .tryIt && !model.hudOpened)
-        render("4-try-it-waiting") { host in
-            expect(host, step: .tryIt)
-            precondition(identifiers(host).contains("onboarding-hud-status"))
-            precondition(labels(host).contains { $0.contains("Waiting for the HUD") })
-            precondition(labels(host).contains { $0.contains("Two-finger tap") }, "Gesture summary is listed")
-        }
-        hudVisible = true
-        model.refresh()
-        precondition(model.hudOpened)
-        render("4-try-it-opened") { host in
-            precondition(labels(host).contains { $0.contains("You opened the HUD") }, "Checkmark once the HUD was seen")
-        }
-
-        // 5 Where settings live: the Sync pane's chooser, same code path.
-        model.next()
-        precondition(model.step == .settingsHome && sync.mode == nil)
-        render("5-settings-home") { host in
-            expect(host, step: .settingsHome)
-            let ids = identifiers(host)
+            precondition(ids.contains("onboarding-transfer") && !ids.contains(OnboardingStep.start.identifier))
             precondition(ids.contains("sync-choose-cloud") && ids.contains("sync-choose-local"), "Reuses SyncModeChooser: \(ids)")
-            precondition(labels(host).contains { $0.contains("No choice yet") })
+            precondition(!ids.contains("onboarding-tour-continue"), "Nothing to continue with until settings are loaded")
         }
         sync.choose(.local)
-        render("5-settings-home-chosen") { host in
-            precondition(labels(host).contains { $0.contains("Chosen: Local file") })
+        render("1-transfer-local") { host in
+            let ids = identifiers(host)
+            precondition(ids.contains("onboarding-transfer-folder") && ids.contains("onboarding-tour-continue"), "\(ids)")
         }
         sync.leaveMode()
+        var requests = 0
+        let cloud = SettingsSync(store: store, hid: hid, defaults: defaults, server: "https://fixture.test",
+            credentials: .none, transport: { _ in requests += 1; throw URLError(.notConnectedToInternet) })
+        cloud.start(); await cloud.awaitLoginRestore()
+        cloud.choose(.cloud)
+        render("1-transfer-cloud", model: model, sync: cloud) { host in
+            let ids = identifiers(host)
+            for id in ["onboarding-transfer-email", "onboarding-transfer-password", "onboarding-transfer-sign-in"] {
+                precondition(ids.contains(id), "Sign-in has \(id): \(ids)")
+            }
+            precondition(!ids.contains("onboarding-tour-continue"), "Signed out is not ready")
+        }
+        await cloud.authenticate(email: "someone@example.com", password: "fixture-password", create: false)
+        precondition(requests > 0 && cloud.error != nil)
+        render("1-transfer-cloud-error", model: model, sync: cloud) { host in
+            precondition(identifiers(host).contains("onboarding-transfer-error"))
+        }
+        cloud.leaveMode()
+        let folder = output.appendingPathComponent("transfer", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        precondition(OnboardingModel.settingsFolder(for: folder) == nil, "An empty folder would be filled with defaults, so refuse it")
+        let file = folder.appendingPathComponent("settings.yaml")
+        try Data().write(to: file)
+        precondition(OnboardingModel.settingsFolder(for: folder)?.path == folder.path && OnboardingModel.settingsFolder(for: file)?.path == folder.path)
+        model.back()
+        precondition(model.step == .start && !model.showingTransfer)
 
-        // 6 Starter packs: checkboxes, then Finish imports through MacroPackImport.apply.
+        // One press applies the trackpad and opens System Settings; the grant moves on.
+        var ready = 0
+        model.onReady = { ready += 1 }
+        model.device = .navigator
         model.next()
-        precondition(model.step == .starterPacks && model.isLast)
+        precondition(model.step == .start && accessibilityOpens == 1 && !model.accessibilityOpenFailed)
+        precondition(appliedDevices == [.navigator] && defaults.string(forKey: OnboardingModel.deviceKey) == "navigator")
+        model.next()
+        precondition(accessibilityOpens == 2 && model.accessibilityOpenFailed, "A failed open shows the manual path")
+        render("1-start-waiting") { host in
+            precondition(labels(host).contains { $0.contains("Waiting") })
+        }
+        trusted = true; model.refresh()
+        precondition(model.step == .swipe && ready == 1 && reconnects == 2, "A grant reconnects input and advances without a click")
+
+        // 2 First swipe. Input Monitoring appears here, and only for a Navigator.
+        render("2-swipe-input-monitoring") { host in
+            expect(host, step: .swipe)
+            precondition(identifiers(host).contains("onboarding-input-monitoring-open"))
+            precondition(labels(host).contains { $0.contains("Option") && $0.contains("Space") }, "Names the shortcut: \(labels(host))")
+        }
+        model.openInputMonitoringSettings()
+        precondition(inputMonitoringOpens == 1 && !model.inputMonitoringOpenFailed)
+        inputMonitoring = true; model.refresh(); model.refresh()
+        precondition(reconnects == 3 && !model.needsInputMonitoring, "An Input Monitoring grant reconnects once")
+        inputMonitoring = nil; model.refresh(); model.device = .apple
+        precondition(!model.needsInputMonitoring, "Apple trackpads never need Input Monitoring")
+        problem = "Looking for an Apple trackpad…"; model.refresh()
+        render("2-swipe-problem") { host in
+            precondition(identifiers(host).contains("onboarding-input-problem") && identifiers(host).contains("onboarding-reconnect"))
+        }
+        problem = nil; model.reconnect()
+        precondition(reconnects == 4 && model.inputProblem == nil)
+        render("2-swipe-waiting") { host in
+            let ids = identifiers(host)
+            precondition(!ids.contains("onboarding-input-problem") && !ids.contains("onboarding-input-monitoring-status"))
+            precondition(labels(host).contains { $0.contains("Waiting for the HUD") })
+        }
+        hudVisible = true; model.refresh(); hudVisible = false
+        render("2-swipe-hud-open") { host in
+            precondition(labels(host).contains { $0.contains("Now flick") })
+        }
+        precondition(!model.completed && !model.swiped, "Opening the HUD is not a swipe")
+
+        // The real HUD reports a swipe onto a tile, and nothing for an empty direction.
+        model.startMonitoring()
+        let explorer = AppExplorerController(defaults: defaults)
+        explorer.contextIsValid = { true }
+        explorer.chromeTabsProvider = { [] }
+        explorer.chromeHistoryProvider = { [] }
+        var opened = 0
+        explorer.openWebURL = { _ in opened += 1; return true }
+        let hud = AppExplorerSettings(favorites: [AppExplorerFavorite(direction: .right, name: "Fixture", url: "https://example.test/", iconSymbol: "link")])
+        explorer.configuration = { hud }
+        func flick(_ dx: Double) {
+            explorer.show(waitingForLift: false)
+            for x in [500, 500 + dx] {
+                explorer.process(TrackpadReport(contacts: [FingerContact(id: 1, x: x, y: 500, touching: true, confident: true)], buttonDown: false, scanTime: 0))
+            }
+            explorer.process(TrackpadReport(contacts: [], buttonDown: false, scanTime: 0))
+            explorer.dismiss()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        }
+        flick(-150)
+        precondition(!model.swiped && opened == 0, "An empty direction is not a successful swipe")
+        flick(150)
+        precondition(model.swiped && model.completed && dismissed == 0, "The first swipe completes setup and keeps the window")
+        render("2-swipe-done") { host in
+            precondition(labels(host).contains { $0.contains("Rota is ready") })
+        }
+        trusted = false; model.refresh()
+        precondition(model.step == .start, "Losing Accessibility returns to the step that fixes it")
+        trusted = true; model.refresh()
+        precondition(model.step == .swipe)
+        model.next()
+
+        // 3 Extras: checkboxes, then Finish imports through MacroPackImport.apply.
+        precondition(model.step == .extras && model.isLast)
         let gmail = packs.first { $0.name == "Gmail" }!
-        render("6-starter-packs") { host in
-            expect(host, step: .starterPacks)
+        render("3-extras") { host in
+            expect(host, step: .extras)
             let ids = identifiers(host)
             for pack in packs { precondition(ids.contains("onboarding-pack-" + MacroPack.slug(pack.name)), "Checkbox for \(pack.name): \(ids)") }
             precondition(!ids.contains("onboarding-tour-skip"), "The last step offers Finish, not Skip")
@@ -210,14 +277,14 @@ import SwiftUI
         precondition(model.packImport?.failed.isEmpty == true && model.packImport?.imported == ["Google Chrome", "Slack"])
         precondition(model.completed && dismissed == 1 && OnboardingModel.isCompleted(defaults))
         precondition(!OnboardingModel.shouldPresent(defaults: defaults), "Completion persists")
-        render("6-starter-packs-imported") { host in
+        render("3-extras-imported") { host in
             precondition(identifiers(host).contains("onboarding-pack-result"))
             precondition(labels(host).contains { $0.contains("Imported Google Chrome, Slack") })
         }
 
         // Back never leaves the range; Skip completes without importing.
-        model.back(); precondition(model.step == .settingsHome)
-        model.go(to: .welcome); model.back(); precondition(model.step == .welcome)
+        model.back(); precondition(model.step == .swipe)
+        model.go(to: .start); model.back(); precondition(model.step == .start)
         defaults.removeObject(forKey: OnboardingModel.completedKey)
         let skipped = OnboardingModel(defaults: defaults, environment: environment)
         var skipDismissed = 0
@@ -225,6 +292,25 @@ import SwiftUI
         skipped.skip()
         precondition(skipped.completed && skipDismissed == 1 && OnboardingModel.isCompleted(defaults))
         precondition(importedPacks.count == 1, "Skip imports nothing")
+
+        // Relaunched by macOS mid-setup: continue at the swipe. A finished tour starts over.
+        defaults.removeObject(forKey: OnboardingModel.completedKey)
+        precondition(OnboardingModel(defaults: defaults, environment: environment).step == .swipe)
+        trusted = false
+        precondition(OnboardingModel(defaults: defaults, environment: environment).step == .start)
+        trusted = true
+
+        // A swipe outside the swipe step is ordinary use.
+        defaults.removeObject(forKey: OnboardingModel.deviceKey)
+        let idle = OnboardingModel(defaults: defaults, environment: environment)
+        idle.startMonitoring(); swipe(); idle.stopMonitoring()
+        precondition(!idle.swiped && !idle.completed)
+        // Already trusted: a single Continue reaches the swipe, with no settings trip.
+        idle.next()
+        precondition(idle.step == .swipe && accessibilityOpens == 2)
+        idle.startMonitoring(); idle.stopMonitoring(); swipe()
+        precondition(!idle.swiped, "A closed tour stops listening")
+        defaults.removeObject(forKey: OnboardingModel.deviceKey)
 
         // The controller: one non-floating window; closing it counts as done.
         defaults.removeObject(forKey: OnboardingModel.completedKey)
@@ -235,7 +321,7 @@ import SwiftUI
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         let window = controller.window!
         precondition(window.identifier?.rawValue == "onboarding" && window.level == .normal && !window.styleMask.contains(.utilityWindow))
-        precondition(controller.model?.step == .welcome && controller.model?.isMonitoring == true)
+        precondition(controller.model?.step == .start && controller.model?.isMonitoring == true)
         controller.present() // Idempotent: the same window comes forward.
         precondition(controller.window === window)
         window.close()
@@ -243,10 +329,10 @@ import SwiftUI
         precondition(controller.window == nil && controller.model == nil)
         precondition(OnboardingModel.isCompleted(defaults) && !controller.shouldPresentAtLaunch, "Closing the window never re-shows the tour at launch")
         controller.present() // General → "Show welcome tour…" reopens it after completion.
-        precondition(controller.window != nil && controller.model?.step == .welcome)
+        precondition(controller.window != nil && controller.model?.step == .start)
         controller.window?.close()
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
 
-        print("Onboarding tour passed: six steps rendered, live permission and HUD status, device choice, sync chooser reuse, pack import, persistence")
+        print("Onboarding passed: three steps rendered, one permission up front, grant detection and reconnect, second-Mac route, real HUD swipe detection, resume after relaunch, pack import, persistence")
     }
 }

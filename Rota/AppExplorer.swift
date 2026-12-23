@@ -25,6 +25,11 @@ extension AppExplorerPresenting {
     func setAlternateHeld(_ held: Bool) {}
 }
 
+extension Notification.Name {
+    /// A swipe picked a HUD tile. The welcome tour waits for the first one.
+    static let hudSwipeSelected = Notification.Name("Rota.hudSwipeSelected")
+}
+
 @MainActor final class AppExplorerController: AppExplorerPresenting {
     private let workspace = NSWorkspace.shared
     private let defaults: UserDefaults
@@ -1262,6 +1267,9 @@ extension AppExplorerPresenting {
             if model.selected != direction { model.selected = direction }
         case .deepen(let direction, let continuation): openDeepFan(direction, continuing: continuation)
         case .select(let direction):
+            if model.deepFan != nil || model.entries.contains(where: { $0.direction == direction }) {
+                NotificationCenter.default.post(name: .hudSwipeSelected, object: nil)
+            }
             if model.deepFan == nil { choose(direction) } else { chooseDeep(direction) }
         case .back:
             if model.deepFan == nil { centerTap() } else { closeDeepFan() }

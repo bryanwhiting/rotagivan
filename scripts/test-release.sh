@@ -51,7 +51,13 @@ JS
 write "$bin/gh" '
 case "$1 $2" in
   "auth status") exit 0 ;;
-  "secret list") exit 0 ;;
+  "secret list") cat $STATE/secrets 2>/dev/null; exit 0 ;;
+  "run list") print "7 $(cat $STATE/run 2>/dev/null || print "in_progress ")" ;;
+  "run rerun") print rerun >> $STATE/reruns; rm -f $STATE/run $STATE/fail-ci ;;
+  "run watch") # what release.yml does
+    if [[ -e $STATE/fail-ci ]]; then print "completed failure" > $STATE/run; exit 1; fi
+    set -e; zsh scripts/release.sh; tag=$(git describe --tags --exact-match); version=${tag#v}
+    zsh scripts/github-release.sh $tag release/$version-*(N[1]); print "completed success" > $STATE/run ;;
   "release view") [[ -f $STATE/github-$3 ]] || exit 1
     [[ $* == *assets* ]] && cat $STATE/github-$3 || print https://github.invalid/$3 ;;
   "release create") [[ ! -e $STATE/fail-github ]] || exit 1
@@ -197,6 +203,15 @@ is "$(count puts)" "$puts" "a refused publish uploads nothing"
 print x >> "$bucket/releases/Rota-1.0.5-15.zip"
 if zsh scripts/release.sh --verify > "$root/log" 2>&1; then fail "a damaged live file must fail verification"; fi; says "does not match latest.json"
 passed "publishing refuses older, untagged and damaged packages; verification catches a bad live file"
+# In CI: the tag is pushed first; resuming reruns the failed jobs.
+print DEVELOPER_ID_P12 > "$state/secrets"; change; before=$(world)
+stops; says "GitHub is missing secrets: DEVELOPER_ID_P12_PASSWORD"; is "$(world)" "$before" "incomplete CI secrets stop the release"
+print -l DEVELOPER_ID_{P12,P12_PASSWORD,NAME} NOTARY_{KEY_P8,KEY_ID,ISSUER_ID} CLOUDFLARE_{API_TOKEN,ACCOUNT_ID} > "$state/secrets"
+touch "$state/fail-ci"; stops; says "--resume"; is "$(live)" 1.0.5 "a failed workflow publishes nothing"
+passes --resume; is "$(live)" 1.0.6 "the rerun publishes"; is "$(count reruns)" 1 "one rerun"
+passes --resume; is "$(count reruns)" 1 "a finished workflow is not rerun"
+passed "a failed CI release resumes by rerunning it"
+
 # install-release.sh's bundle swap, on scratch folders.
 eval "$(sed -n '/^swap_bundle() {/,/^}/p' "$source_repo/scripts/install-release.sh")"
 apps=$root/apps; mkdir -p "$apps/Rota.app" "$root/new.app"; print old > "$apps/Rota.app/marker"; print new > "$root/new.app/marker"

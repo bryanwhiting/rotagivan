@@ -130,11 +130,8 @@ import Foundation
         guard let store else { return (false, "Rota is still starting. Try again in a moment.") }
         lastRequest = Date()
         let tools = MCPSettingsTools(applications: applications())
-        var settings = store.settings
         do {
-            let outcome = try tools.call(tool, arguments: arguments, settings: &settings)
-            if outcome.changed { store.settings = settings }
-            return (true, MCPSettingsTools.render(outcome.result))
+            return (true, MCPSettingsTools.render(try tools.perform(tool, arguments: arguments, store: store)))
         } catch let error as MCPToolError {
             return (false, error.message)
         } catch {

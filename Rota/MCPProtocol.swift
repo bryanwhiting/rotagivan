@@ -101,60 +101,212 @@ enum MCPBridgeClient {
     }
 }
 
+/// One adjustable setting. The tool schema, `get_settings` and the validation
+/// in `update_settings` are all generated from this list.
+struct MCPSettingField {
+    enum Kind { case bool, number(ClosedRange<Double>), choice([String]) }
+    let section: String, name: String, kind: Kind, note: String
+    var id: String { section + "." + name }
+    init(_ section: String, _ name: String, _ kind: Kind, _ note: String) {
+        self.section = section; self.name = name; self.kind = kind; self.note = note
+    }
+    var schema: [String: Any] {
+        switch kind {
+        case .bool: return ["type": "boolean", "description": note]
+        case .number(let range): return ["type": "number", "minimum": range.lowerBound, "maximum": range.upperBound, "description": note]
+        case .choice(let values): return ["type": "string", "enum": values, "description": note]
+        }
+    }
+
+    static let sections: [(name: String, note: String)] = [
+        ("general", "Whether Rota runs and which trackpads it uses."),
+        ("hud", "How the HUD looks and responds."),
+        ("cursor", "ZSA Navigator cursor speed. macOS controls the pointer on Apple trackpads."),
+        ("scroll", "ZSA Navigator scrolling. macOS controls scrolling on Apple trackpads."),
+        ("dragging", "ZSA Navigator tap-and-hold dragging."),
+        ("gestures", "Tap and swipe recognition, applied to every trackpad. Times are in seconds.")
+    ]
+    static let all: [Self] = [
+        Self("general", "enabled", .bool, "Turn Rota on or off. When off, HUDs, hotkeys and gestures stop; agents can still turn it back on."),
+        Self("general", "navigator_enabled", .bool, "Use the ZSA Navigator."),
+        Self("general", "apple_trackpad_enabled", .bool, "Use tap and swipe actions on Apple trackpads."),
+        Self("general", "share_tap_actions", .bool, "Use the same taps and swipes on every trackpad. Turn off to give Apple trackpads their own."),
+        Self("hud", "animations", .bool, "Animate the HUD."),
+        Self("hud", "center_cursor_on_app_switch", .bool, "Move the cursor to the middle of an app chosen in the HUD."),
+        Self("hud", "swipe_navigation", .choice(["regular", "inverted"]), "Two-finger swipes between HUDs: regular follows the swipe, inverted drags the map."),
+        Self("hud", "invert_picker_direction", .bool, "Reverse the direction that selects a tile."),
+        Self("hud", "voice_auto_start", .bool, "Start voice when the main HUD opens."),
+        Self("hud", "voice_auto_select", .bool, "Run the best voice match without confirming."),
+        Self("cursor", "fine_gain", .number(0...3.36), "Speed for slow finger movement. Cannot exceed fast_gain."),
+        Self("cursor", "fast_gain", .number(0...3.36), "Speed for fast finger movement."),
+        Self("cursor", "transition_speed", .number(100...4000), "Finger speed midway between fine and fast."),
+        Self("cursor", "transition_width", .number(0.35...1.25), "How gradually fine becomes fast."),
+        Self("cursor", "smoothing", .number(0...100), "Cursor smoothing."),
+        Self("cursor", "fine_release", .number(0...0.45), "Glide after a slow movement, in seconds."),
+        Self("cursor", "fast_release", .number(0...0.45), "Glide after a fast movement, in seconds."),
+        Self("cursor", "release_shape", .number(0...100), "Shape of the glide."),
+        Self("scroll", "slow_multiplier", .number(0...6), "Speed for slow scrolling. Cannot exceed fast_multiplier."),
+        Self("scroll", "fast_multiplier", .number(0...6), "Speed for fast scrolling."),
+        Self("scroll", "transition_speed", .number(100...4000), "Finger speed midway between slow and fast."),
+        Self("scroll", "invert_horizontal", .bool, "Reverse horizontal scrolling."),
+        Self("scroll", "invert_vertical", .bool, "Reverse vertical scrolling."),
+        Self("scroll", "coasting", .bool, "Keep scrolling after the fingers lift."),
+        Self("scroll", "coast_decay", .number(0...1), "How long coasting lasts: 0 stops at once, 1 keeps going."),
+        Self("dragging", "tap_and_hold", .bool, "Tap, then touch and hold to drag. Needs oneFingerTap set to left click."),
+        Self("dragging", "regrip", .bool, "Allow lifting and repositioning the finger while dragging."),
+        Self("dragging", "regrip_window", .number(0...2), "Seconds allowed to touch again while dragging."),
+        Self("gestures", "tap_actions_enabled", .bool, "Recognize taps and tap + swipes."),
+        Self("gestures", "tap_max_duration", .number(0...1), "Longest touch that counts as a tap."),
+        Self("gestures", "tap_max_movement", .number(0...160), "Most movement that counts as a tap, in trackpad units."),
+        Self("gestures", "keep_cursor_still_for_taps", .bool, "Hold the cursor still while tapping."),
+        Self("gestures", "double_tap_interval", .number(0.05...0.6), "Longest wait for the second tap."),
+        Self("gestures", "triple_tap_first_interval", .number(0.05...0.6), "Triple tap: longest wait for the second tap."),
+        Self("gestures", "triple_tap_second_interval", .number(0.05...0.6), "Triple tap: longest wait for the third tap."),
+        Self("gestures", "tap_swipe_window", .number(0.1...0.8), "Tap + swipe: longest wait for the swipe."),
+        Self("gestures", "tap_swipe_duration", .number(0.06...0.3), "Tap + swipe: longest swipe."),
+        Self("gestures", "tap_swipe_distance", .number(20...240), "Tap + swipe: shortest swipe, in trackpad units."),
+        Self("gestures", "double_tap_swipe_window", .number(0.1...0.8), "Double-tap + swipe: longest wait for the swipe."),
+        Self("gestures", "double_tap_swipe_distance", .number(20...240), "Double-tap + swipe: shortest swipe, in trackpad units.")
+    ]
+    static var updateSchema: [String: Any] {
+        Dictionary(uniqueKeysWithValues: sections.map { section in
+            let fields = all.filter { $0.section == section.name }
+            return (section.name, ["type": "object", "description": section.note, "additionalProperties": false,
+                                   "properties": Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.schema) })] as [String: Any])
+        })
+    }
+}
+
 /// Static tool catalogue so agents can list tools even while the app is closed.
 enum MCPToolCatalog {
+    static let maximumBatchEdits = 100
+    static let positions = ["left", "right", "top", "bottom", "topLeft", "topRight", "bottomLeft", "bottomRight"]
+    static let hudKinds = ["empty", "macActions", "mediaControls", "editingActions", "recentApps", "windowManager",
+                           "chromeTabs", "recentAppsAndTabs", "slackChannels"]
+    static let gestures: [String] = {
+        let directions = ["left", "right", "up", "down", "topLeft", "topRight", "bottomLeft", "bottomRight"]
+        return ["oneFingerTap", "twoFingerTap", "oneFingerDoubleTap", "twoFingerDoubleTap", "oneFingerTripleTap", "twoFingerTripleTap"] +
+            directions.prefix(4).map { "twoFinger." + $0 } +
+            ["single", "double", "oneTapTwo", "twoSingle", "twoDouble"].flatMap { family in directions.map { family + "." + $0 } }
+    }()
+
     private static func object(_ properties: [String: Any], required: [String] = []) -> [String: Any] {
         var schema: [String: Any] = ["type": "object", "properties": properties, "additionalProperties": false]
         if !required.isEmpty { schema["required"] = required }
         return schema
     }
-    private static let string: [String: Any] = ["type": "string"]
-    private static let hud: [String: Any] = ["type": "string", "description": "\"main\", a HUD id, or a HUD name from list_huds."]
-    private static let direction: [String: Any] = ["type": "string", "description": "A slot from list_huds, e.g. up, topRight, right, bottomRight, down, bottomLeft, left, topLeft."]
-    private static let browser: [String: Any] = ["type": "string", "enum": ["chrome", "safari", "default"]]
+    private static func text(_ description: String) -> [String: Any] { ["type": "string", "description": description] }
+    private static func flag(_ description: String) -> [String: Any] { ["type": "boolean", "description": description] }
+    private static func choice(_ values: [String], _ description: String) -> [String: Any] {
+        ["type": "string", "enum": values, "description": description]
+    }
+    private static func tool(_ name: String, _ title: String, _ description: String, _ properties: [String: Any] = [:],
+                             required: [String] = [], readOnly: Bool = false, destructive: Bool = false) -> [String: Any] {
+        ["name": name, "title": title, "description": description, "inputSchema": object(properties, required: required),
+         "annotations": readOnly ? ["readOnlyHint": true] : ["readOnlyHint": false, "destructiveHint": destructive]]
+    }
 
-    static let tools: [[String: Any]] = [
-        ["name": "get_settings_summary", "title": "Settings summary",
-         "description": "Counts of bookmarks, HUDs, macros, actions and voice keywords. Never includes credentials.",
-         "inputSchema": object([:]), "annotations": ["readOnlyHint": true]],
-        ["name": "list_bookmarks", "title": "List website bookmarks",
-         "description": "Website bookmarks with their URL, browser and action_id (usable with set_hud_tile).",
-         "inputSchema": object([:]), "annotations": ["readOnlyHint": true]],
-        ["name": "add_bookmarks", "title": "Add website bookmarks",
-         "description": "Add up to 200 http(s) website bookmarks. Missing schemes default to https. Duplicates and invalid URLs are reported, not added.",
-         "inputSchema": object(["bookmarks": ["type": "array", "maxItems": 200, "items": object(
-            ["url": string, "name": string, "browser": browser], required: ["url"])]], required: ["bookmarks"]),
-         "annotations": ["readOnlyHint": false, "destructiveHint": false]],
-        ["name": "remove_bookmark", "title": "Remove a website bookmark",
-         "description": "Remove the bookmark with this URL (as shown by list_bookmarks).",
-         "inputSchema": object(["url": string], required: ["url"]),
-         "annotations": ["readOnlyHint": false, "destructiveHint": true]],
-        ["name": "list_actions", "title": "List actions",
-         "description": "Actions from the Actions list: id, name, group, detail and voice keyword sets. Filter with a case-insensitive query or exact group.",
-         "inputSchema": object(["query": string, "group": string,
-            "limit": ["type": "integer", "minimum": 1, "maximum": 500], "offset": ["type": "integer", "minimum": 0]]),
-         "annotations": ["readOnlyHint": true]],
-        ["name": "set_action_keywords", "title": "Set voice keywords",
-         "description": "Replace the voice keyword sets for an action id. Each set is a list of alternative phrases (max 20 sets, 12 phrases each, 120 characters per phrase). An empty list clears them.",
-         "inputSchema": object(["action_id": string, "keyword_sets": ["type": "array", "maxItems": 20,
-            "items": ["type": "array", "maxItems": 12, "items": string]]], required: ["action_id", "keyword_sets"]),
-         "annotations": ["readOnlyHint": false, "destructiveHint": false]],
-        ["name": "list_huds", "title": "List HUDs",
-         "description": "The main HUD and each HUD layer: id, name, map position, slot directions and tiles.",
-         "inputSchema": object([:]), "annotations": ["readOnlyHint": true]],
-        ["name": "set_hud_tile", "title": "Set a HUD tile",
-         "description": "Place one destination in a HUD slot: exactly one of action_id (from list_actions or list_bookmarks), url, or app_bundle_id. Replaces an existing non-group tile; group tiles need replace_group=true.",
-         "inputSchema": object(["hud": hud, "direction": direction, "action_id": string, "url": string,
-            "app_bundle_id": string, "name": string, "browser": browser, "replace_group": ["type": "boolean"]],
-            required: ["hud", "direction"]),
-         "annotations": ["readOnlyHint": false, "destructiveHint": true]],
-        ["name": "clear_hud_tile", "title": "Clear a HUD tile",
-         "description": "Empty one HUD slot. Group tiles need remove_group=true because their nested tiles are removed too.",
-         "inputSchema": object(["hud": hud, "direction": direction, "remove_group": ["type": "boolean"]], required: ["hud", "direction"]),
-         "annotations": ["readOnlyHint": false, "destructiveHint": true]],
-        ["name": "list_macros", "title": "List macros",
-         "description": "Saved macros: id, name, step summary and activation hotkey.",
-         "inputSchema": object([:]), "annotations": ["readOnlyHint": true]]
+    private static let string: [String: Any] = ["type": "string"]
+    private static let hud = text("\"main\", a HUD id, or a HUD name from list_huds.")
+    private static let direction = text("A slot from list_huds, e.g. up, topRight, right, bottomRight, down, bottomLeft, left, topLeft. Use a path such as topLeft/up for a tile inside a group.")
+    private static let browser = choice(["chrome", "safari", "default"], "Browser for url. Defaults to the system browser.")
+    private static let macro = text("A macro id or name from list_macros.")
+    private static let keys = text("Modifiers and one key joined with +, e.g. cmd+shift+k, opt+space, f13. Modifiers: cmd, ctrl, opt, shift.")
+    private static let slotCount: [String: Any] = ["type": "integer", "minimum": 2, "maximum": 16, "description": "Number of tile slots."]
+    private static let confirm = flag("Must be true to delete.")
+    private static let replace = flag("Pass true to replace a different action already assigned here.")
+    private static let inHUD = text("Limit this to while one HUD is open: \"main\", a HUD id or a HUD name. Omit for everywhere.")
+    private static let inApp = text("Limit this to one app by bundle id, e.g. com.google.Chrome. Omit for everywhere.")
+    private static let device = choice(["navigator", "apple"], "Needed only while general.share_tap_actions is off and Apple trackpads have their own actions.")
+    private static let gesture = choice(gestures, "single.* is tap then swipe, double.* double-tap then swipe, oneTapTwo.* one-finger tap then two-finger swipe, twoSingle.* two-finger tap then swipe, twoDouble.* two-finger double-tap then swipe, twoFinger.* a plain two-finger swipe.")
+    /// What a tile, hotkey or gesture does. Exactly one of the first six.
+    private static let destination: [String: Any] = [
+        "action_id": text("An id from list_actions or list_bookmarks."), "url": text("An http(s) address to open."),
+        "app_bundle_id": text("An app to open, e.g. com.apple.Notes."), "macro": text("A saved macro to run, by id or name."),
+        "open_hud": text("A HUD to open: \"main\", an id or a name."), "send_keys": text("Keys to send when the user triggers it, e.g. cmd+shift+4."),
+        "name": text("Optional label."), "browser": browser]
+    private static let destinationHelp = "exactly one of action_id, url, app_bundle_id, macro, open_hud or send_keys"
+    private static func withDestination(_ properties: [String: Any]) -> [String: Any] { destination.merging(properties) { _, new in new } }
+    private static let steps: [String: Any] = ["type": "array", "minItems": 1, "maxItems": 32,
+        "description": "Steps in order. Each step has exactly one of keys, open_app or text.",
+        "items": object(["keys": keys, "open_app": text("Bundle id of an app to open."), "app_name": text("Label for open_app."),
+                         "text": text("Up to 512 characters to type. Never store passwords or keys here.")])]
+    private static let macroFields: [String: Any] = [
+        "steps": steps, "step_delay_ms": ["type": "integer", "minimum": 0, "maximum": 2000, "description": "Pause between steps. Default 35."],
+        "hotkey": text("Global hotkey that runs the macro, e.g. ctrl+opt+m. An empty string removes it."),
+        "app_bundle_id": text("Bring this app to the front before typing. An empty string removes it. Not with website."),
+        "app_name": text("Label for app_bundle_id."),
+        "website": text("Bring this http(s) site to the front before typing. An empty string removes it. Not with app_bundle_id.")]
+
+    private static let readTools: [[String: Any]] = [
+        tool("get_settings_summary", "Settings summary", "Counts of bookmarks, HUDs, macros, actions and voice keywords. Never includes credentials.", readOnly: true),
+        tool("list_bookmarks", "List website bookmarks", "Website bookmarks with their URL, browser and action_id (usable with set_hud_tile).", readOnly: true),
+        tool("list_actions", "List actions", "Actions from the Actions list: id, name, group, detail and voice keyword sets. Filter with a case-insensitive query or exact group.",
+             ["query": string, "group": string, "limit": ["type": "integer", "minimum": 1, "maximum": 500], "offset": ["type": "integer", "minimum": 0]], readOnly: true),
+        tool("list_huds", "List HUDs", "The main HUD and each HUD layer: id, name, map position, slot directions and tiles, including tiles inside groups.", readOnly: true),
+        tool("list_macros", "List macros", "Saved macros: id, name, steps, delay, scope and activation hotkey.", readOnly: true),
+        tool("list_hotkeys", "List hotkeys", "Every keyboard hotkey Rota listens for: global ones, and ones that work while a HUD is open.", readOnly: true),
+        tool("list_gestures", "List taps and swipes", "What each tap and swipe does by default, in specific apps, and while a HUD is open.", readOnly: true),
+        tool("get_settings", "Read settings", "Current general, HUD, cursor, scroll, dragging and gesture settings, in the same shape update_settings accepts.",
+             ["section": choice(MCPSettingField.sections.map(\.name), "Return only this section.")], readOnly: true),
+        tool("list_profiles", "List profiles", "Settings profiles and which one is active. All other tools read and edit the active profile.", readOnly: true)
+    ]
+
+    /// Edits to the active profile. Only these can go in a batch.
+    private static let editTools: [[String: Any]] = [
+        tool("add_bookmarks", "Add website bookmarks", "Add up to 200 http(s) website bookmarks. Missing schemes default to https. Duplicates and invalid URLs are reported, not added.",
+             ["bookmarks": ["type": "array", "maxItems": 200, "items": object(["url": string, "name": string, "browser": browser], required: ["url"])]], required: ["bookmarks"]),
+        tool("remove_bookmark", "Remove a website bookmark", "Remove the bookmark with this URL (as shown by list_bookmarks).", ["url": string], required: ["url"], destructive: true),
+        tool("set_action_keywords", "Set voice keywords", "Replace the voice keyword sets for an action id. Each set is a list of alternative phrases (max 20 sets, 12 phrases each, 120 characters per phrase). An empty list clears them.",
+             ["action_id": string, "keyword_sets": ["type": "array", "maxItems": 20, "items": ["type": "array", "maxItems": 12, "items": string]]], required: ["action_id", "keyword_sets"]),
+        tool("set_hud_tile", "Set a HUD tile", "Put something in a HUD slot: " + destinationHelp + ", or group to make an empty group (or rename the group already there). Replaces an existing tile and keeps its hotkey; replacing a group with something else needs replace_group=true.",
+             withDestination(["hud": hud, "direction": direction, "group": text("Name of a group to create or rename in this slot."),
+                              "replace_group": flag("Pass true to replace a group and lose its tiles.")]), required: ["hud", "direction"], destructive: true),
+        tool("clear_hud_tile", "Clear a HUD tile", "Empty one HUD slot. Group tiles need remove_group=true because their nested tiles are removed too.",
+             ["hud": hud, "direction": direction, "remove_group": flag("Pass true to remove a group and its tiles.")], required: ["hud", "direction"], destructive: true),
+        tool("move_hud_tile", "Move a HUD tile", "Move a tile to another slot of the same HUD or group. If the slot is taken, the two tiles swap.",
+             ["hud": hud, "from": direction, "to": direction], required: ["hud", "from", "to"]),
+        tool("create_hud", "Create a HUD", "Add a HUD next to the main HUD, up to 8. Start empty, from editable tiles (macActions, mediaControls, editingActions), or as a generated list (the rest).",
+             ["name": text("A unique name, up to 128 characters."), "position": choice(positions, "Place around the main HUD. Defaults to the first free one."),
+              "kind": choice(hudKinds, "Starting content. Default empty."), "slot_count": slotCount], required: ["name"]),
+        tool("update_hud", "Change a HUD", "Rename, move or resize a HUD, or choose the Macs it shows on. The main HUD can only be resized.",
+             ["hud": hud, "name": text("New unique name."), "position": choice(positions, "New place around the main HUD."),
+              "swap": flag("Pass true to trade places with the HUD already at that position."), "slot_count": slotCount,
+              "computers": ["type": "array", "maxItems": 20, "items": string, "description": "Show only on Macs with these computer names. An empty list means every Mac."]], required: ["hud"]),
+        tool("delete_hud", "Delete a HUD", "Delete a HUD and all its tiles. Reports hotkeys, gestures and tiles that pointed to it. Needs confirm=true.",
+             ["hud": hud, "confirm": confirm], required: ["hud", "confirm"], destructive: true),
+        tool("create_macro", "Create a macro", "Save a macro of keystrokes, app launches and typed text. It runs only when the user triggers it; this tool never runs it.",
+             macroFields.merging(["name": text("A unique name, up to 120 characters.")]) { _, new in new }, required: ["name", "steps"]),
+        tool("update_macro", "Change a macro", "Change only the fields given. steps replaces the whole list.",
+             macroFields.merging(["macro": macro, "name": text("New unique name.")]) { _, new in new }, required: ["macro"], destructive: true),
+        tool("delete_macro", "Delete a macro", "Delete a macro. Reports hotkeys, gestures and tiles that ran it. Needs confirm=true.",
+             ["macro": macro, "confirm": confirm], required: ["macro", "confirm"], destructive: true),
+        tool("set_hotkey", "Set a hotkey", "Make a keyboard hotkey do something: " + destinationHelp + ". Global letter and number keys need a modifier.",
+             withDestination(["keys": keys, "in_hud": inHUD, "replace": replace]), required: ["keys"], destructive: true),
+        tool("remove_hotkey", "Remove a hotkey", "Stop a hotkey from doing anything. What it ran stays saved.", ["keys": keys, "in_hud": inHUD], required: ["keys"], destructive: true),
+        tool("set_gesture", "Set a tap or swipe", "Make a tap or swipe do something: " + destinationHelp + ", or do_nothing with in_app to switch it off in one app. Clicks are in list_actions under “Pointer & keys”.",
+             withDestination(["gesture": gesture, "in_app": inApp, "in_hud": inHUD, "device": device, "replace": replace,
+                              "do_nothing": flag("With in_app: switch this gesture off in that app.")]), required: ["gesture"], destructive: true),
+        tool("clear_gesture", "Clear a tap or swipe", "Remove what a tap or swipe does. With in_app or in_hud, the default action applies there again.",
+             ["gesture": gesture, "in_app": inApp, "in_hud": inHUD, "device": device], required: ["gesture"], destructive: true),
+        tool("update_settings", "Change settings", "Change only the settings given, grouped by section. Values outside a range are rejected, not clamped.", MCPSettingField.updateSchema)
+    ]
+
+    private static let profileTools: [[String: Any]] = [
+        tool("create_profile", "Create a profile", "Add a settings profile and switch to it (maximum 20). Later edits go to the new profile.",
+             ["name": text("A unique name, up to 80 characters."), "start_from": choice(["current", "defaults"], "Copy the active profile, or start from Rota’s defaults. Default current.")], required: ["name"]),
+        tool("switch_profile", "Switch profile", "Make another profile active. Nothing is lost; the previous profile stays saved.",
+             ["profile": text("A profile id or name from list_profiles.")], required: ["profile"])
+    ]
+
+    static let batchable: [String] = editTools.compactMap { $0["name"] as? String }
+    static let tools: [[String: Any]] = readTools + editTools + profileTools + [
+        tool("batch_edit", "Edit in one step", "Apply up to \(maximumBatchEdits) edits in order as one change: all of them, or none if any fails, with every failure listed. Later edits can use things created by earlier ones; refer to them by name. Use dry_run first for large or destructive changes.",
+             ["edits": ["type": "array", "minItems": 1, "maxItems": maximumBatchEdits, "items": object([
+                "tool": choice(batchable, "The editing tool to use."),
+                "arguments": ["type": "object", "description": "That tool’s arguments."]], required: ["tool", "arguments"])],
+              "dry_run": flag("Check everything and return the results without saving. Ids of new items change on the real run.")],
+             required: ["edits"], destructive: true)
     ]
     static let names = Set(tools.compactMap { $0["name"] as? String })
 }
@@ -200,7 +352,7 @@ struct MCPStdioServer {
                 "protocolVersion": requested.flatMap { Self.supportedVersions.contains($0) ? $0 : nil } ?? Self.protocolVersion,
                 "capabilities": ["tools": ["listChanged": false]],
                 "serverInfo": ["name": "rota", "title": "Rota", "version": version],
-                "instructions": "Reads and edits Rota settings on this Mac: website bookmarks, HUD tiles, voice keywords. Use list_* tools to find ids before writing. Changes save and sync like edits made in Settings."
+                "instructions": "Reads and edits Rota settings on this Mac: HUDs and their tiles, macros, hotkeys, taps and swipes, bookmarks, voice keywords, profiles and cursor, scroll and gesture settings. Read with list_* or get_settings before writing. Use batch_edit to make several changes at once, with dry_run to check them first. Changes save and sync like edits made in Settings. No tool runs an action or sends keys."
             ]))
         case "ping":
             return Self.encode(response(id, result: [:]))

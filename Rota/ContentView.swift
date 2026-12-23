@@ -71,6 +71,7 @@ struct SettingsDestination: Identifiable, Equatable {
         .init(title: "After-scroll coasting", section: .pointer, keywords: "kinetic momentum inertia glide", anchor: "pointer.coast", pointerDevice: .navigator),
         .init(title: "Keyboard drag shortcut", section: .pointer, keywords: "dragging hold hotkey", anchor: "pointer.drag-shortcut", pointerDevice: .navigator),
         .init(title: "Tap and hold to drag", section: .pointer, keywords: "dragging touch re-grip window", anchor: "pointer.drag-touch", pointerDevice: .navigator),
+        .init(title: "Click and layer keys", section: .pointer, keywords: "keyboard shortcut hotkey click double-click cursor precision activate switch", anchor: "pointer.keys"),
         .init(title: "macOS trackpad settings", section: .pointer, keywords: "apple system settings accessibility pointer control", anchor: "pointer.macos", pointerDevice: .apple),
 
         .init(title: "Enable Rota", section: .general, keywords: "turn on off pause disable", anchor: "general.enable"),
@@ -271,6 +272,7 @@ struct ContentView: View {
     @State private var selection: SettingsSection
     @State private var actionDevice: GestureDevice = .apple
     @State private var pointerDevice: GestureDevice = .navigator
+    @State private var keyLayerID: UInt32?
     @State private var renamingProfile: ConfigurationProfile?
     @State private var deletingProfile: ConfigurationProfile?
     /// Persisted, user-controlled sidebar state (toggle button or ⌃⌘S).
@@ -754,7 +756,30 @@ struct ContentView: View {
             } else {
                 macOSPointerSettings.accessibilityIdentifier("pointer-pane-macos")
             }
+            clickAndLayerKeys
         }.font(.system(size: 12))
+    }
+
+    /// Keyboard keys that click, and keys that switch layers.
+    private var clickAndLayerKeys: some View {
+        let layer = store.profiles.first { $0.id == keyLayerID } ?? store.profiles.first { $0.id == store.defaultProfileID } ?? store.profiles[0]
+        let isDefault = layer.id == store.defaultProfileID
+        return pointerWideCard("Click and layer keys", icon: "keyboard") {
+            VStack(alignment: .leading, spacing: 14) {
+                if store.profiles.count > 1 {
+                    RotaSelect("Layer", selection: Binding(get: { layer.id }, set: { keyLayerID = $0 }),
+                        options: store.profiles.map { RotaOption($0.name, value: $0.id) })
+                        .accessibilityIdentifier("pointer-keys-layer")
+                    if !isDefault { ShortcutEditor(profile: "Switch to \(layer.name)", profileID: layer.id) }
+                }
+                if isDefault || (store.settings.customTapProfiles ?? []).contains(layer.id) {
+                    ShortcutEditor(showBehavior: false, actionIndex: 0, showError: false, profileID: layer.id)
+                    ShortcutEditor(showBehavior: false, actionIndex: 1, showError: store.profiles.count < 2 || isDefault, profileID: layer.id)
+                } else {
+                    Text("Click keys follow the default layer.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }.settingsAnchor("pointer.keys")
     }
 
     private var navigatorPointerSettings: some View {

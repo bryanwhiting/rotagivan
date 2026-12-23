@@ -1,4 +1,4 @@
-# Action editing and manual sync
+# Action editing and Sync settings
 
 ## Website bookmark titles
 
@@ -6,7 +6,7 @@ In the shared action picker, choose **Open a website** and fill in **Website tit
 
 ## Sync settings action
 
-Search for **Sync settings** in the action picker or launcher. Assign it like any other action. It uses the same explicit save/publish operation as the **Sync settings** button under **Sync & backup**: save the current configuration locally and, when signed in, publish it to that account using revision checks. Signed-out saves remain local. This action does not restore or merge a remote configuration and does not upload encrypted API keys. Startup still restores only the saved login, not the settings themselves.
+Search for **Sync settings** in the action picker or launcher. Assign it like any other action. It does the same as **Sync now** under **Sync & backup**: check the shared copy, combine it with this Mac’s settings and send any changes. If sync fails, Rota shows why. See [sync.md](sync.md).
 
 ## Launcher confirmation
 

@@ -140,7 +140,7 @@ struct OnboardingEnvironment {
 
 /// The tour's state. Completion is persisted under `onboarding.completed.v1`;
 /// the first swipe, closing, skipping and finishing all count, so the tour appears once at
-/// launch and afterwards only from General → "Show welcome tour…".
+/// launch and afterwards only from General → "Welcome tour…".
 @MainActor
 final class OnboardingModel: ObservableObject {
     static let completedKey = "onboarding.completed.v1"

@@ -51,12 +51,10 @@ stays on that layer until the HUD is dismissed. The
 existing in-HUD hold/toggle key remains separate. Launch keys require a modifier
 for letters and participate in shortcut conflict reporting.
 
-Use **Choose app…** in the layer editor to restrict a HUD layer to that app.
-Its launcher only registers while that app is frontmost, and direct gesture
-targets and in-HUD activation keys respect the same restriction. In **App
-overrides**, assign a gesture to that layer for app-specific workflows. Nested
-tile-group layers can also be app-restricted; direct launch targets are the
-top-level HUD layers. Missing or unavailable targets safely do nothing.
+A HUD layer can be limited to this Mac in its inspector. Its launch key,
+gestures and in-HUD keys then do nothing on your other Macs, though the layer
+still syncs there and can be edited. Missing or unavailable targets safely do
+nothing.
 
 New HUD layers start with eight empty slots and no assigned keys or app
 restriction; they do not copy the current layer or generate window presets.
@@ -170,7 +168,7 @@ migration. It is not reinterpreted or silently enabled as a new gesture binding.
   one-finger **Single tap, then quick swipe** and **One-finger tap, then two-finger
   swipe** bindings do work: tap, lift, then swipe and lift within the same window,
   distance, and quick-swipe duration as on Navigator, using the Apple tap
-  calibration from **General → Tap calibration**. The swipe moves the pointer
+  calibration from **HUD → Calibration**. The swipe moves the pointer
   natively. No macOS setting is required. With macOS **Tap to click** on, the tap
   also clicks natively at that spot before the swipe fires its action; Rota
   recognizes that click as the tap's own echo (whether it arrives just before or
@@ -223,7 +221,7 @@ migration. It is not reinterpreted or silently enabled as a new gesture binding.
   secondary tap-to-click take priority over opening a HUD. Custom actions do not
   replace native clicking. Mouse buttons are observed globally, so a simultaneous
   click on another mouse also conservatively cancels an Apple gesture.
-- Calibration uses the trackpad selected in General and ignores the other device.
+- Calibration uses the trackpad selected on its page and ignores the other device.
   Explorer similarly locks to the triggering/first trackpad. Concurrent touches
   from different devices cannot combine into a gesture.
 - Outside a HUD or calibration, Navigator takes priority over a resting Apple
@@ -484,7 +482,7 @@ endpoints are derived from the previous speed/acceleration; the restore arrow
 returns to that previous behavior. **After-scroll coasting** and its coefficient
 remain separate and unchanged. **Copy from**, YAML export/import, and account
 sync include the curve. The menu-bar panel keeps the profile and pointer speeds;
-scrolling and layer shortcuts are edited in Settings.
+scrolling is edited in Settings.
 
 ### Per-app tap and swipe overrides
 
@@ -664,7 +662,7 @@ positions. Drop onto an empty slot to move it. URLs and whole groups move the
 same way, including inside nested groups; dropping onto a group swaps its slot,
 not its contents. Targets highlight while dragging, and dropping outside a slot
 or onto the center cancels. The **••• → Move or swap with** menu offers the same
-operation without dragging. Changes persist in the app; press Save under Account & Sync to update the sync copy. Recent-app
+operation without dragging. Changes save and sync automatically. Recent-app
 contents remain automatically ordered, but their group tile can be moved.
 
 While editing, the HUD stays open without its navigation timeout. Trackpad taps
@@ -892,7 +890,7 @@ are not changed by this behavior.
 
 ### Calibrate gesture timing
 
-Open **General → Tap calibration**, select **ZSA Navigator** or **Apple trackpad**,
+Open **HUD → Calibration**, select **ZSA Navigator** or **Apple trackpad**,
 then choose double tap, triple tap, tap + swipe, or double tap + swipe.
 Calibration is shared by every current and future action layer in this top-level
 profile, including custom layers. It does not require enabling an action first.
@@ -956,11 +954,11 @@ to different apps do not conflict with one another.
 
 ### Sharing settings
 
-General → Configuration provides **Copy YAML**, **Save YAML…**, and **Import YAML…**.
-For import, paste the YAML text (or open a file), click **Validate**, then confirm
-**Replace configuration**. Invalid input does not change preferences. **Undo last
-import** restores the previous complete configuration, including shortcuts; that
-backup survives restarts. Restoring defaults uses the same backup mechanism.
+**Sync & backup → Load & save** provides **Load file…**, **Save file…**, **Copy**
+and **Paste**. Loading or pasting asks before it replaces your settings. Invalid
+input does not change them. **Restore** goes back to earlier complete settings,
+including shortcuts; those copies survive restarts. Restoring defaults uses the
+same mechanism.
 
 The versioned file includes all layers, names, selected default, cursor curves,
 scrolling, tap/drag settings, recorded key bindings, activation/click/drag hotkeys,
@@ -981,7 +979,7 @@ aliases, and files over 1 MB.
 `Rota/DefaultConfiguration.yaml` is the factory configuration captured from
 the current tuned app for v1.1.49 (51). Fresh installations use it without applying
 legacy slider migrations. Existing saved settings are not overwritten by an
-upgrade. **General → Restore defaults…** restores that snapshot. No automatic
+upgrade. **Sync & backup → Restore → Rota’s defaults…** restores that snapshot. No automatic
 renormalization is performed by import or reset.
 
 Run all regression checks with `zsh Rota/test.sh` (isolated test preferences).
@@ -996,7 +994,7 @@ a Navigator. Macro packs are an optional last step.
 
 On a second Mac, choose **Already use Rota on another Mac?** to sign in to
 cloud sync or pick the folder that holds your `settings.yaml`. Reopen setup
-from **General → Show welcome tour…**.
+from **General → Welcome tour…**.
 
 ## Accessibility onboarding
 

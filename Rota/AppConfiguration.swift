@@ -76,6 +76,17 @@ struct AppConfiguration: Codable {
         }
     }
 
+    /// These settings with out-of-range numbers corrected, or nil when none are.
+    /// Earlier versions, and settings imported from ZSA's app, could hold values
+    /// that Rota then refused to export or sync, on every attempt.
+    func repaired() throws -> Self? {
+        guard (try? validate()) == nil else { return nil }
+        let result = try JSONDecoder().decode(Self.self, from: JSONEncoder().encode(
+            JSONDecoder().decode(ConfigurationValue.self, from: JSONEncoder().encode(self)).clamped()))
+        try result.validate()
+        return result
+    }
+
     func yaml() throws -> String {
         try validate()
         let whole = profiles == nil
@@ -233,6 +244,43 @@ private indirect enum ConfigurationValue: Codable {
         else { self = .string(try box.decode(String.self)) }
     }
 
+    private static let ranges: [String: ClosedRange<Double>] = [
+        "stepDelayMilliseconds": 0...2000,
+        "swipeWindow": 0.1...0.8, "swipeDistance": 20...240,
+        "fastSwipeDuration": 0.06...0.3,
+        "slowMultiplier": 0...ScrollResponse.maximumMultiplier, "fastMultiplier": 0...ScrollResponse.maximumMultiplier,
+        "transitionSpeed": ScrollResponse.minimumTransition...ScrollResponse.maximumTransition,
+        "fineGain": 0...CursorResponse.maximumGain, "fastGain": 0...CursorResponse.maximumGain,
+        "transitionCenter": CursorResponse.minimumCenter...CursorResponse.maximumCenter,
+        "transitionWidth": CursorResponse.minimumWidth...CursorResponse.maximumWidth,
+        "smoothing": 0...100, "releaseShape": 0...100,
+        "fineRelease": 0...CursorResponse.maximumRelease, "fastRelease": 0...CursorResponse.maximumRelease,
+        "cursorSpeed": 0...ProfileMaximum.cursorSpeed, "fineCursorSpeed": 0...ProfileMaximum.cursorSpeed,
+        "cursorAcceleration": 1...ProfileMaximum.cursorAcceleration, "fineCursorAcceleration": 1...ProfileMaximum.cursorAcceleration,
+        "cursorDeceleration": 0...ProfileMaximum.cursorFalloff, "fineCursorFalloff": 0...ProfileMaximum.cursorFalloff,
+        "cursorFalloff": 0...ProfileMaximum.cursorFalloff, "cursorSpeedTransition": 0...ProfileMaximum.cursorSpeedTransition,
+        "scrollMultiplier": 0...ProfileMaximum.scrollSpeed, "scrollSpeed": 0...ProfileMaximum.scrollSpeed,
+        "scrollAcceleration": 1...ProfileMaximum.scrollAcceleration, "kineticDecay": 0...1, "coastCoefficient": 0...1, "pointerCoastBaseline": 0...1,
+        "tapMaxDuration": 0...1, "tapImpactSpeed": 0...1, "tapMaxMovement": 0...160, "tapMovementRadius": 0...160,
+        "dragRegripWindow": 0...2, "regripWindow": 0...2, "navigatorRegripBaseline": 0...2, "secondFingerGracePeriod": 0...2,
+        "doubleTapInterval": 0.05...0.6, "doubleTapDelay": 0.05...0.6, "keyCode": 0...127,
+        "tripleTapFirstInterval": 0.05...0.6, "tripleTapSecondInterval": 0.05...0.6,
+        "singleSwipeWindow": 0.1...0.8, "doubleSwipeWindow": 0.1...0.8, "singleSwipeDuration": 0.06...0.3,
+        "modifiers": 0...Double(UInt32.max), "gain": 0...CursorResponse.maximumGain, "x": 0...1, "inputRange": 250...8000
+    ]
+
+    /// Every number moved to the nearest one Rota accepts.
+    func clamped(key: String = "") -> Self {
+        switch self {
+        case .object(let values): return .object(values.reduce(into: [:]) { $0[$1.key] = $1.value.clamped(key: $1.key) })
+        case .array(let values): return .array(values.map { $0.clamped(key: key) })
+        case .number(let value):
+            guard value.isFinite, let range = Self.ranges[key], !range.contains(value) else { return self }
+            return .number(min(range.upperBound, max(range.lowerBound, value)))
+        default: return self
+        }
+    }
+
     /// Swift encodes dictionaries keyed by layer number, and sets, in random order.
     func sorted(key: String = "") -> Self {
         func number(_ value: Self) -> Double { if case .number(let number) = value { return number }; return 0 }
@@ -351,37 +399,13 @@ private indirect enum ConfigurationValue: Codable {
             }
             for (i, value) in values.enumerated() { try value.validate(key: key, path: path + "[\(i)]") }
         case .number(let number):
-            let ranges: [String: ClosedRange<Double>] = [
-                "stepDelayMilliseconds": 0...2000,
-                "swipeWindow": 0.1...0.8, "swipeDistance": 20...240,
-                "fastSwipeDuration": 0.06...0.3,
-                "slowMultiplier": 0...ScrollResponse.maximumMultiplier, "fastMultiplier": 0...ScrollResponse.maximumMultiplier,
-                "transitionSpeed": ScrollResponse.minimumTransition...ScrollResponse.maximumTransition,
-                "fineGain": 0...CursorResponse.maximumGain, "fastGain": 0...CursorResponse.maximumGain,
-                "transitionCenter": CursorResponse.minimumCenter...CursorResponse.maximumCenter,
-                "transitionWidth": CursorResponse.minimumWidth...CursorResponse.maximumWidth,
-                "smoothing": 0...100, "releaseShape": 0...100,
-                "fineRelease": 0...CursorResponse.maximumRelease, "fastRelease": 0...CursorResponse.maximumRelease,
-                "cursorSpeed": 0...ProfileMaximum.cursorSpeed, "fineCursorSpeed": 0...ProfileMaximum.cursorSpeed,
-                "cursorAcceleration": 1...ProfileMaximum.cursorAcceleration, "fineCursorAcceleration": 1...ProfileMaximum.cursorAcceleration,
-                "cursorDeceleration": 0...ProfileMaximum.cursorFalloff, "fineCursorFalloff": 0...ProfileMaximum.cursorFalloff,
-                "cursorFalloff": 0...ProfileMaximum.cursorFalloff, "cursorSpeedTransition": 0...ProfileMaximum.cursorSpeedTransition,
-                "scrollMultiplier": 0...ProfileMaximum.scrollSpeed, "scrollSpeed": 0...ProfileMaximum.scrollSpeed,
-                "scrollAcceleration": 1...ProfileMaximum.scrollAcceleration, "kineticDecay": 0...1, "coastCoefficient": 0...1, "pointerCoastBaseline": 0...1,
-                "tapMaxDuration": 0...1, "tapImpactSpeed": 0...1, "tapMaxMovement": 0...160, "tapMovementRadius": 0...160,
-                "dragRegripWindow": 0...2, "regripWindow": 0...2, "navigatorRegripBaseline": 0...2, "secondFingerGracePeriod": 0...2,
-                "doubleTapInterval": 0.05...0.6, "doubleTapDelay": 0.05...0.6, "keyCode": 0...127,
-                "tripleTapFirstInterval": 0.05...0.6, "tripleTapSecondInterval": 0.05...0.6,
-                "singleSwipeWindow": 0.1...0.8, "doubleSwipeWindow": 0.1...0.8, "singleSwipeDuration": 0.06...0.3,
-                "modifiers": 0...Double(UInt32.max), "gain": 0...CursorResponse.maximumGain, "x": 0...1, "inputRange": 250...8000
-            ]
-            guard number.isFinite, number >= 0, ranges[key]?.contains(number) ?? true else {
+            guard number.isFinite, number >= 0, Self.ranges[key]?.contains(number) ?? true else {
                 throw ConfigurationError("\(path) is outside its supported range.")
             }
             if ["id", "keyCode", "modifiers", "defaultProfileID", "formatVersion", "sliderBaselineRevision"].contains(key),
                number.rounded() != number { throw ConfigurationError("\(path) must be an integer.") }
         case .string(let text):
-            guard text.count <= (key == "url" ? 4096 : 512) else { throw ConfigurationError("\(path) is too long.") }
+            guard text.count <= (["url": 4096, "detail": 2000][key] ?? 512) else { throw ConfigurationError("\(path) is too long.") }
         default: break
         }
     }

@@ -3019,6 +3019,10 @@ final class SettingsStore: ObservableObject {
         settings.gestures.dragRegrip = (domain["gestures.dragRegrip"] as? NSNumber)?.boolValue ?? settings.gestures.dragRegrip
         settings.gestures.dragRegripWindow = (domain["gestures.dragRegripWindow"] as? NSNumber)?.doubleValue ?? settings.gestures.dragRegripWindow
         settings.gestures.secondFingerGracePeriod = (domain["gestures.secondFingerGracePeriod"] as? NSNumber)?.doubleValue ?? settings.gestures.secondFingerGracePeriod
+        settings.normal.cursorSpeed = min(ProfileMaximum.cursorSpeed, max(0, settings.normal.cursorSpeed))
+        settings.normal.cursorAcceleration = min(ProfileMaximum.cursorAcceleration, max(1, settings.normal.cursorAcceleration))
+        settings.normal.scrollMultiplier = min(ProfileMaximum.scrollSpeed, max(0, settings.normal.scrollMultiplier))
+        settings.normal.kineticDecay = min(1, max(0, settings.normal.kineticDecay))
         settings.precision = MotionProfile(
             cursorSpeed: max(0.05, settings.normal.cursorSpeed * 0.45),
             cursorAcceleration: max(1.0, settings.normal.cursorAcceleration * 0.8),

@@ -530,6 +530,7 @@ struct SyncCredentials {
         }
         running = true
         defer { running = false }
+        repairSettings()
         var trigger = trigger, replaceShared = replaceShared
         repeat {
             again = nil
@@ -774,7 +775,15 @@ struct SyncCredentials {
         notice = nil
         Task { await synchronizeAutomatically(trigger: .localChange) }
     }
-    func exportedYAML() throws -> String { try snapshot().yaml() }
+    func exportedYAML() throws -> String { repairSettings(); return try snapshot().yaml() }
+    private var repairChecked = false
+    /// Once per launch: a single value outside today's limits would otherwise
+    /// make every sync and export fail for good.
+    private func repairSettings() {
+        guard !repairChecked else { return }
+        repairChecked = true
+        if let repaired = try? snapshot().repaired() { apply(repaired) }
+    }
 
     // MARK: Apply
 

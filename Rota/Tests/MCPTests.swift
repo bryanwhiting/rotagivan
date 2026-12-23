@@ -41,7 +41,7 @@ import Foundation
                                "set_action_keywords", "list_huds", "set_hud_tile", "clear_hud_tile", "move_hud_tile", "create_hud", "update_hud", "delete_hud",
                                "list_macros", "create_macro", "update_macro", "delete_macro", "list_hotkeys", "set_hotkey", "remove_hotkey",
                                "list_gestures", "set_gesture", "clear_gesture", "get_settings", "update_settings",
-                               "list_profiles", "create_profile", "switch_profile", "batch_edit"])
+                               "list_profiles", "create_profile", "switch_profile", "export_settings", "import_settings", "sync_status", "sync_now", "batch_edit"])
         precondition(tools.allSatisfy { JSONSerialization.isValidJSONObject($0) })
         precondition(tools.allSatisfy { ($0["inputSchema"] as? [String: Any])?["type"] as? String == "object" && $0["description"] is String })
         precondition(!names.contains { $0.contains("run") || $0.contains("send") || $0.contains("press") }, "No tool executes actions")

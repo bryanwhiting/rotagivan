@@ -1,7 +1,7 @@
 import Foundation
 
 @main struct SyncStorageTests {
-    static func check(_ value: Bool) { precondition(value) }
+    static func check(_ value: Bool, line: UInt = #line) { precondition(value, "line \(line)") }
     static func main() throws {
         let config = try AppConfiguration.parse(String(contentsOfFile: "Rota/DefaultConfiguration.yaml", encoding: .utf8))
         var machine = config
@@ -30,6 +30,23 @@ import Foundation
         check(try AppConfiguration.parse(whole).syncFingerprint() == profiles.syncFingerprint())
         do { _ = try AppConfiguration.parse(yaml.replacingOccurrences(of: "activeConfigurationID: default", with: "activeConfigurationID: missing")); fatalError("missing profile accepted") }
         catch is ConfigurationError {}
+        // A value an earlier version or ZSA's app stored must not stop sync for good.
+        var fast = profiles
+        fast.settings.normal.cursorAcceleration = 2.5
+        fast.settings.precision.fineCursorAcceleration = 0.4
+        fast.profiles![0].settings = fast.settings
+        do { _ = try fast.yaml(); fatalError("out-of-range value exported") } catch is ConfigurationError {}
+        let repaired = try fast.repaired()!
+        check(repaired.settings.normal.cursorAcceleration == 1.4 && repaired.profiles![0].settings.precision.fineCursorAcceleration == 1)
+        check(repaired.settings.normal.cursorSpeed == fast.settings.normal.cursorSpeed)
+        _ = try repaired.yaml()
+        check(try profiles.repaired() == nil)
+        var command = config, opens = BindingAction.openURL("https://example.com")
+        opens.targetBrowserBundleID = "com.example.app"
+        command.settings.applicationCommands = [ApplicationCommand(bundleID: "com.example.app", appName: "App", name: "Do it",
+            detail: String(repeating: "long ", count: 300), action: opens)]
+        check(command.settings.applicationCommands![0].isValid)
+        _ = try command.yaml()
         print("Sync storage passed: stable fingerprints, one copy of each profile, older files load.")
     }
 }

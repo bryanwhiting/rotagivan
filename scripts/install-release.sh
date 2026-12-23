@@ -5,7 +5,8 @@
 #
 #   scripts/install-release.sh           update through Rota's own updater, else install directly
 #   scripts/install-release.sh --direct  skip the in-app updater
-#   scripts/install-release.sh --check   report installed vs published, change nothing
+#   scripts/install-release.sh --check   report installed vs published, change nothing;
+#                                        exit 1 unless the published release is installed and running
 #
 # When a running Rota (1.1.250 or later) is installed, the script asks it to
 # update itself (DistributedNotification local.rota.checkForUpdates) and waits:
@@ -30,7 +31,7 @@ for arg in "$@"; do
   case $arg in
     --direct) mode=direct ;;
     --check) mode=check ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
     *) print -u2 -- "install-release: unknown argument: $arg"; exit 2 ;;
   esac
 done
@@ -48,9 +49,25 @@ def key(s):
 sys.exit(0 if key(sys.argv[1]) > key(sys.argv[2]) else 1)' "$1" "$2"; }
 running_installed() { /usr/bin/pgrep -f "^$installed/Contents/MacOS/Rota" >/dev/null; }
 
+fetch() { curl -sSfL --retry 4 --retry-all-errors --retry-delay 2 --connect-timeout 15 --speed-limit 1000 --speed-time 30 -H 'Cache-Control: no-cache' -o "$2" "$1"; }
+# The code hash of a bundle, or of the code a running process was started from.
+code_hash() { /usr/bin/codesign -d --verbose=4 "$1" 2>&1 | sed -n 's/^CDHash=//p' | head -1; }
+# Copy beside the target, then rename: an interrupted copy never leaves a
+# half-written app, and a failed swap puts the previous one back.
+swap_bundle() { # new target
+  local fresh="$2.new.$$" previous="$2.previous.$$"
+  if ! /usr/bin/ditto "$1" "$fresh"; then /bin/rm -rf "$fresh"; return 1; fi
+  if [[ -d $2 ]] && ! /bin/mv "$2" "$previous"; then /bin/rm -rf "$fresh"; return 1; fi
+  if ! /bin/mv "$fresh" "$2"; then
+    /bin/rm -rf "$fresh"; [[ -d $previous ]] && /bin/mv "$previous" "$2"
+    return 1
+  fi
+  /bin/rm -rf "$previous"
+}
+
 work=$(mktemp -d -t rota-install-release)
 trap 'rm -rf "$work"' EXIT
-curl -sSf -H 'Cache-Control: no-cache' -o "$work/latest.json" "$manifest_url" || die "cannot fetch $manifest_url"
+fetch "$manifest_url" "$work/latest.json" || die "cannot fetch $manifest_url"
 field() { python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); v=m
 for k in sys.argv[2].split("."): v=(v or {}).get(k)
 print("" if v is None else v)' "$work/latest.json" "$1"; }
@@ -61,19 +78,38 @@ version=$(field version) build=$(field build) zip_url=$(field zip.url) zip_sha=$
 have_version=$(plist "$installed" CFBundleShortVersionString) have_build=$(plist "$installed" CFBundleVersion)
 print -- "Published: Rota $version ($build), signing: ${signing:-unknown}"
 if [[ -n $have_version ]]; then print -- "Installed: Rota $have_version ($have_build) at $installed"; else print -- "Installed: none at $installed"; fi
-if [[ -n $have_version ]] && ! newer "$version $build" "$have_version $have_build"; then
-  print -- "Already up to date."
-  if [[ $mode != check ]] && ! running_installed; then /usr/bin/open "$installed"; print -- "Opened $installed"; fi
+if [[ $mode == check ]]; then
+  if [[ "$have_version $have_build" != "$version $build" ]]; then
+    if [[ -n $have_version ]] && newer "$have_version $have_build" "$version $build"; then
+      print -- "The installed copy is newer than the published release."
+    else
+      print -- "An update is available (not installed: --check)."
+    fi
+    exit 1
+  fi
+  have_commit=$(plist "$installed" RotaGitCommit) commit=$(field commit)
+  [[ -z $commit || $have_commit == "$commit" ]] || { print -- "The installed copy was built from ${have_commit:0:9}, not ${commit:0:9}."; exit 1; }
+  pid=$(/usr/bin/pgrep -f "^$installed/Contents/MacOS/Rota" | head -1 || true)
+  [[ -n $pid ]] || { print -- "Installed, but not running."; exit 1; }
+  [[ $(code_hash "$pid") == "$(code_hash "$installed")" ]] || { print -- "Installed, but an older copy is still running; quit and reopen Rota."; exit 1; }
+  print -- "Running:  the published release (process $pid)"
   exit 0
 fi
-[[ $mode == check ]] && { print -- "An update is available (not installed: --check)."; exit 0; }
+if [[ -n $have_version ]] && ! newer "$version $build" "$have_version $have_build"; then
+  print -- "Already up to date."
+  if ! running_installed; then /usr/bin/open "$installed"; print -- "Opened $installed"; fi
+  exit 0
+fi
 
+# Why the app's updater gave up, if it did (Rota clears it when a check starts).
+update_error() { /usr/bin/defaults read local.rota update.lastError 2>/dev/null || true; }
 wait_for_install() { # seconds
   local deadline=$((SECONDS + $1))
   while (( SECONDS < deadline )); do
     if [[ $(plist "$installed" CFBundleShortVersionString) == "$version" && $(plist "$installed" CFBundleVersion) == "$build" ]] && running_installed; then
       return 0
     fi
+    [[ -n $(update_error) ]] && return 1
     /bin/sleep 1
   done
   return 1
@@ -110,6 +146,8 @@ if [[ $mode == auto && -n $have_version ]] && running_installed && newer "$have_
   if (( responded )) && wait_for_install 180; then
     print -- "Rota's in-app updater installed and reopened $version ($build)."
     mode=done
+  elif (( responded )) && [[ -n $(update_error) ]]; then
+    print -- "Rota's updater could not install it: $(update_error) Installing directly."
   elif (( responded )); then
     print -- "The app checked but did not finish updating within 3 minutes (an alert may be waiting in Rota); installing directly."
   else
@@ -120,7 +158,7 @@ fi
 # 2. Direct install, with the same checks the app makes.
 if [[ $mode != done ]]; then
   step "Downloading $zip_url"
-  curl -sSfL -o "$work/Rota.zip" "$zip_url"
+  fetch "$zip_url" "$work/Rota.zip" || die "the download failed; nothing was changed"
   [[ $(shasum -a 256 "$work/Rota.zip" | cut -d' ' -f1) == "${(L)zip_sha}" ]] || die "the download does not match the published SHA-256"
   /usr/bin/ditto -x -k "$work/Rota.zip" "$work/unpacked"
   apps=("$work"/unpacked/*.app(N))
@@ -151,13 +189,9 @@ if [[ $mode != done ]]; then
     /usr/bin/pgrep -f "$pattern" >/dev/null && die "Rota is still running; quit it and retry. Nothing was changed."
   fi
   step "Installing Rota $version ($build)"
-  previous=""
-  if [[ -d $installed ]]; then previous="$installed.previous.$$"; /bin/mv "$installed" "$previous"; fi
-  if /usr/bin/ditto "$new" "$installed"; then
-    [[ -n $previous ]] && /bin/rm -rf "$previous"
-  else
-    /bin/rm -rf "$installed"; [[ -n $previous ]] && /bin/mv "$previous" "$installed"
-    die "copying the new app failed; the previous copy was restored"
+  if ! swap_bundle "$new" "$installed"; then
+    [[ -d $installed ]] && /usr/bin/open "$installed"
+    die "the new app could not be put in place; the previous copy was kept"
   fi
   /usr/bin/open "$installed"
   for _ in {1..40}; do running_installed && break; /bin/sleep 0.25; done

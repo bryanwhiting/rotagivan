@@ -60,7 +60,8 @@ class BuildProvenanceTests(unittest.TestCase):
     def test_unstaged_and_staged_input_changes_are_dirty(self):
         path = self.source / "main.swift"
         path.write_text("let value = 2\n")
-        self.run_stamp()
+        result = self.run_stamp()
+        self.assertIn("Uncommitted inputs: Sources/main.swift", result.stdout)
         info = self.metadata()
         self.assertTrue(info["RotaGitDirty"])
         self.assertTrue(info["RotaDisplayVersion"].endswith("-dirty"))

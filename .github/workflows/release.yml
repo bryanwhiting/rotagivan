@@ -8,6 +8,11 @@ name: Release
 # scripts/tag-release.sh itself (the development signing key cannot leave that
 # Mac), and this workflow only notes that it was skipped.
 #
+# Two jobs: "build" signs, notarizes and rehearses the install, and "publish"
+# uploads exactly that package. If publishing fails, rerun the failed job (or
+# scripts/tag-release.sh --resume): it reuses the package instead of building a
+# different one.
+#
 # A manual run packages and notarizes the current commit; tick "publish" to
 # also upload it.
 on:
@@ -36,7 +41,17 @@ jobs:
       - id: check
         env:
           DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_READY: ${{ secrets.DEVELOPER_ID_P12_PASSWORD != '' && secrets.DEVELOPER_ID_NAME != '' && secrets.NOTARY_KEY_P8 != '' && secrets.NOTARY_KEY_ID != '' && secrets.NOTARY_ISSUER_ID != '' }}
+          CLOUDFLARE_READY: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+          PUBLISH: ${{ github.event_name == 'push' || inputs.publish == true }}
         run: |
+          # Missing credentials stop here, before the long build.
+          if [[ -n "$DEVELOPER_ID_P12" && "$DEVELOPER_ID_READY" != true ]]; then
+            echo "::error::Developer ID secrets are incomplete; run scripts/developer-id-setup.sh secrets"; exit 1
+          fi
+          if [[ -n "$DEVELOPER_ID_P12" && "$PUBLISH" == true && "$CLOUDFLARE_READY" != true ]]; then
+            echo "::error::Missing Cloudflare secrets; run scripts/ci-secrets.sh"; exit 1
+          fi
           if [[ -n "$DEVELOPER_ID_P12" ]]; then
             echo "developer-id=true" >> "$GITHUB_OUTPUT"
           else
@@ -44,13 +59,13 @@ jobs:
             echo "::notice::No Developer ID secrets: ${GITHUB_REF_NAME} is built and published by scripts/tag-release.sh on the developer's Mac."
           fi
 
-  release:
+  build:
     needs: gate
     if: needs.gate.outputs.developer-id == 'true'
     runs-on: macos-15
-    timeout-minutes: 60
-    env:
-      PUBLISH: ${{ github.event_name == 'push' || inputs.publish == true }}
+    timeout-minutes: 90
+    outputs:
+      package: ${{ steps.app.outputs.version }}-${{ steps.app.outputs.build }}
     steps:
       - uses: actions/checkout@v4
 
@@ -58,18 +73,11 @@ jobs:
         if: github.ref_type == 'tag'
         run: git fetch --no-tags --force origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: website/package-lock.json
-
       - name: Toolchain
         run: |
           xcodebuild -version
           swift --version
           rustc --version
-          node --version
 
       - name: Import the Developer ID identity
         env:
@@ -126,21 +134,8 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "build=$build" >> "$GITHUB_OUTPUT"
 
-      - name: Install website tooling (wrangler)
-        run: npm ci --prefix website
-
-      - name: Sign, notarize, package and publish
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          set -euo pipefail
-          if [[ $PUBLISH == true ]]; then
-            [[ -n "$CLOUDFLARE_API_TOKEN" && -n "$CLOUDFLARE_ACCOUNT_ID" ]] || { echo "Missing Cloudflare secrets" >&2; exit 1; }
-            zsh scripts/release.sh --skip-build
-          else
-            zsh scripts/release.sh --skip-build --no-publish
-          fi
+      - name: Sign, notarize and package
+        run: zsh scripts/release.sh --skip-build --no-publish
 
       - name: Rehearse the customer install (Gatekeeper must accept it)
         run: |
@@ -157,20 +152,52 @@ jobs:
             release/*/latest.json
           if-no-files-found: error
 
-      - name: GitHub release
-        if: github.ref_type == 'tag'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          out=$(ls -d release/*/ | head -1)
-          body=$(git tag -l --format='%(contents:body)' "$GITHUB_REF_NAME")
-          notes=$(printf '%s\n\nDownload: https://rotahud.com/download/latest\n' "${body:-Rota ${{ steps.app.outputs.version }} (build ${{ steps.app.outputs.build }}).}")
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Rota ${{ steps.app.outputs.version }}" --notes "$notes" \
-            "$out"Rota-*.dmg "$out"Rota-*.zip "$out"latest.json
-
       - name: Remove the signing identity
         if: always()
         run: |
           [[ -n "${DEVELOPER_ID_KEYCHAIN:-}" ]] && security delete-keychain "$DEVELOPER_ID_KEYCHAIN" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/notary-key.p8"
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' || inputs.publish == true
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      PACKAGE: ${{ needs.build.outputs.package }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the annotated tag (release notes)
+        if: github.ref_type == 'tag'
+        run: git fetch --no-tags --force origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Install website tooling (wrangler)
+        run: npm ci --prefix website
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Rota-${{ needs.build.outputs.package }}
+          path: release/${{ needs.build.outputs.package }}
+
+      - name: Publish and verify the live download
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          options=()
+          [[ $GITHUB_REF_TYPE == tag ]] || options=(--allow-untagged)
+          zsh scripts/release.sh --publish-only "release/$PACKAGE" ${options[@]+"${options[@]}"}
+
+      - name: GitHub release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: zsh scripts/github-release.sh "$GITHUB_REF_NAME" "release/$PACKAGE"

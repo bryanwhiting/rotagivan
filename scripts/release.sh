@@ -4,11 +4,19 @@
 #   scripts/release.sh               build, package, upload, verify
 #   scripts/release.sh --skip-build  package the existing Rota/build/Rota.app
 #   scripts/release.sh --no-publish  package only (no upload)
+#   scripts/release.sh --check release/<version>-<build>
+#                                    check a finished package: files, sizes, SHA-256
+#   scripts/release.sh --publish-only release/<version>-<build>
+#                                    upload that package as it is, then verify; safe to repeat
+#   scripts/release.sh --verify [release/<version>-<build>]
+#                                    download what is live and check it (against the package, if given)
 #   scripts/release.sh --allow-dirty permit a build made from uncommitted inputs
+#   scripts/release.sh --allow-untagged publish a commit without its v<version> tag
 #
 # Output: release/<version>-<build>/Rota-<version>-<build>.{dmg,zip} and
-# latest.json. Uploads go to the private R2 bucket served by the
-# rotagivan-website Worker (/download/latest, /latest.json, /releases/*).
+# latest.json; the folder only appears once it is complete. Uploads go to
+# the private R2 bucket served by the rotagivan-website Worker
+# (/download/latest, /latest.json, /releases/*).
 # latest.json is uploaded last so it never points at a missing file.
 #
 # Signing:
@@ -29,15 +37,20 @@
 set -euo pipefail
 
 repo=${0:A:h:h}
-skip_build=0 publish=1 allow_dirty=0
-for arg in "$@"; do
+skip_build=0 publish=1 allow_dirty=0 allow_untagged=0 action=package package=
+while (( $# )); do
+  arg=$1
   case $arg in
+    --check|--publish-only) (( $# >= 2 )) || { echo "$arg needs a package folder" >&2; exit 2; }; action=${arg#--}; package=${2:A}; shift ;;
+    --verify) action=verify; if [[ ${2:-} == [^-]* ]]; then package=${2:A}; shift; fi ;;
+    --allow-untagged) allow_untagged=1 ;;
     --skip-build) skip_build=1 ;;
     --no-publish) publish=0 ;;
     --allow-dirty) allow_dirty=1 ;;
-    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
     *) echo "Unknown option: $arg" >&2; exit 2 ;;
   esac
+  shift
 done
 
 base_url=${RELEASE_BASE_URL:-https://rotahud.com}
@@ -46,6 +59,128 @@ app="$repo/Rota/build/Rota.app"
 step() { print -P "%B==> $*%b"; }
 die() { echo "release: $*" >&2; exit 1; }
 plist_value() { /usr/libexec/PlistBuddy -c "Print :$1" "$app/Contents/Info.plist" 2>/dev/null || true; }
+
+scratch=$(mktemp -d -t rota-release)
+cleanup() { local code=$?; (( ZSH_SUBSHELL )) || rm -rf "$scratch"; exit $code; }
+trap cleanup EXIT ZERR   # zsh 5.9 skips EXIT when set -e stops inside a function
+sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+size() { stat -f %z "$1"; }
+field() { # manifest dotted.key
+  python3 -I -c 'import json,sys
+v=json.load(open(sys.argv[1]))
+for k in sys.argv[2].split("."): v=(v or {}).get(k)
+print("" if v is None else str(v).lower() if isinstance(v, bool) else v)' "$1" "$2"
+}
+# The Worker re-encodes latest.json, so manifests are compared as data.
+same_json() { python3 -I -c 'import json,sys
+a,b=(json.load(open(p)) for p in sys.argv[1:]); sys.exit(a != b)' "$1" "$2" 2>/dev/null; }
+# fetch <url> <file>: 0 downloaded, 1 not there (404), 2 could not tell.
+# Dropped connections and server errors are retried.
+fetch() {
+  local code
+  code=$(curl -sSL --retry 4 --retry-all-errors --retry-delay "${ROTA_RETRY_DELAY:-2}" --connect-timeout 15 --speed-limit 1000 --speed-time 30 \
+    -H 'Cache-Control: no-cache' -o "$2" -w '%{http_code}' "$1") || return 2
+  [[ $code == 200 ]] && return 0
+  rm -f "$2"
+  [[ $code == 404 ]] && return 1
+  return 2
+}
+# compare <version build> <version build>: prints newer, older or same.
+compare() { python3 -I -c 'import sys
+k=lambda s: [[int(n) for n in p.split(".")] for p in s.split()]
+a,b=k(sys.argv[1]),k(sys.argv[2]); print("newer" if a>b else "older" if a<b else "same")' "$1" "$2"; }
+
+check_package() { # folder
+  local dir=$1 m="$1/latest.json" name kind file key
+  [[ -f $m ]] || die "$dir is not a finished package (no latest.json)"
+  name="Rota-$(field "$m" version)-$(field "$m" build)"
+  for kind in dmg zip; do
+    file="$dir/$name.$kind"; key=; [[ $kind == zip ]] && key=zip.
+    [[ -f $file ]] || die "missing $file"
+    [[ $(size "$file") == "$(field "$m" ${key}size)" && $(sha "$file") == "$(field "$m" ${key}sha256)" ]] \
+      || die "${file:t} does not match its latest.json; package it again"
+    [[ $(field "$m" ${key}url) == "${base_url%/}/releases/$name.$kind" ]] || die "latest.json has an unexpected URL for ${file:t}"
+  done
+}
+
+# Fetch what customers get and check every byte of it.
+verify_live() { # [package folder]
+  local dir=${1:-} live="$scratch/live.json" file="$scratch/download" name kind key n attempts=${ROTA_VERIFY_ATTEMPTS:-12}
+  for (( n = 1; ; n++ )); do
+    if fetch "$base_url/latest.json" "$live" && { [[ -z $dir ]] || same_json "$live" "$dir/latest.json"; }; then break; fi
+    (( n < attempts )) || die "$base_url/latest.json is not the expected release (after $n tries)"
+    sleep "${ROTA_RETRY_DELAY:-5}"
+  done
+  name="Rota-$(field "$live" version)-$(field "$live" build)"
+  for kind in dmg zip; do
+    key=; [[ $kind == zip ]] && key=zip.
+    fetch "$(field "$live" ${key}url)" "$file" || die "cannot download $(field "$live" ${key}url)"
+    [[ $(sha "$file") == "$(field "$live" ${key}sha256)" ]] || die "the live $name.$kind does not match latest.json"
+  done
+  # The website's button must lead to the same disk image.
+  fetch "$base_url/download/latest" "$file" || die "cannot download $base_url/download/latest"
+  [[ $(sha "$file") == "$(field "$live" sha256)" ]] || die "$base_url/download/latest is not $name.dmg"
+  rm -f "$file"
+  echo "Live: $name (dmg, zip and download page match latest.json)"
+}
+
+publish_package() { # folder
+  local dir=$1 m="$1/latest.json" live="$scratch/published.json" name version build commit tag state order
+  check_package "$dir"
+  version=$(field "$m" version) build=$(field "$m" build) commit=$(field "$m" commit)
+  name="Rota-$version-$build" tag="v$version"
+  [[ $(field "$m" signing) != developer-id || $(field "$m" notarized) == true ]] \
+    || die "refusing to publish a Developer ID build that is not notarized (set up the notary key: scripts/developer-id-setup.sh notary)"
+  if (( ! allow_untagged )); then
+    [[ -n $commit && $(git -C "$repo" rev-parse -q --verify "refs/tags/$tag^{commit}" || true) == "$commit" ]] \
+      || die "$name was built from ${commit:0:9}, which is not tag $tag; release with scripts/tag-release.sh (or pass --allow-untagged)"
+  fi
+
+  # Never move customers backwards, and never change a version they may have.
+  state=0; fetch "$base_url/latest.json" "$live" || state=$?
+  (( state != 2 )) || die "cannot reach $base_url/latest.json, so nothing was uploaded"
+  if (( state == 0 )); then
+    if same_json "$live" "$m"; then
+      echo "$name is already published."
+      verify_live "$dir"
+      return 0
+    fi
+    order=$(compare "$version $build" "$(field "$live" version) $(field "$live" build)")
+    [[ $order != older ]] || die "$(field "$live" version) ($(field "$live" build)) is already published and is newer than $version ($build)"
+    [[ $order != same ]] || die "$version ($build) is already published from a different package; release a new version instead"
+  fi
+  step "Uploading $name to R2 bucket $bucket"
+  [[ -d $repo/website/node_modules ]] || (cd "$repo/website" && npm ci)
+  put "releases/$name.dmg" "$dir/$name.dmg" application/x-apple-diskimage "public, max-age=31536000, immutable"
+  put "releases/$name.zip" "$dir/$name.zip" application/zip "public, max-age=31536000, immutable"
+  put "releases/$name.json" "$m" application/json "public, max-age=31536000, immutable"
+  put "latest.json" "$m" application/json "public, max-age=60, must-revalidate"
+
+  step "Verifying the live download"
+  verify_live "$dir"
+  step "Published $name: sha256 $(field "$m" sha256)"
+}
+
+wrangler() { (cd "$repo/website" && node scripts/cloudflare.mjs "$@"); }
+put() { # key file content-type cache-control; skips a file that already arrived
+  local tmp="$scratch/existing" try
+  if [[ $1 == releases/* ]] && fetch "$base_url/$1" "$tmp" && cmp -s "$tmp" "$2"; then
+    echo "already there $1"; return 0
+  fi
+  for try in 1 2 3; do
+    if wrangler r2 object put "$bucket/$1" --file "$2" --content-type "$3" --cache-control "$4" --remote >/dev/null; then
+      echo "uploaded $1"; return 0
+    fi
+    (( try < 3 )) && { echo "upload of $1 failed; trying again" >&2; sleep "${ROTA_RETRY_DELAY:-5}"; }
+  done
+  die "could not upload $1. Customers still get the previous release; run this again to continue."
+}
+
+case $action in
+  check) check_package "$package"; echo "Package ok: $package"; exit 0 ;;
+  verify) verify_live "$package"; exit 0 ;;
+  publish-only) publish_package "$package"; exit 0 ;;
+esac
 
 if (( ! skip_build )); then
   step "Building with Rota/build.sh"
@@ -60,11 +195,15 @@ commit=$(plist_value RotaGitCommit)
 dirty=$(plist_value RotaGitDirty)
 [[ $version =~ '^[0-9]+\.[0-9]+\.[0-9]+$' && $build =~ '^[0-9]+(\.[0-9]+){0,2}$' ]] || die "invalid version/build: '$version' '$build'"
 if [[ $dirty != false ]] && (( ! allow_dirty )); then
+  print -u2 -- "$(python3 -I -c 'import json,sys; print("Uncommitted:", ", ".join(json.load(open(sys.argv[1])).get("changedInputs", [])))' \
+    "$app/Contents/Resources/BuildProvenance.json" 2>/dev/null || true)"
   die "the app was built from uncommitted inputs (RotaGitDirty=$dirty). Commit first or pass --allow-dirty."
 fi
 architectures=($(lipo -archs "$app/Contents/MacOS/Rota"))
 name="Rota-$version-$build"
-out="$repo/release/$version-$build"
+final="$repo/release/$version-$build"
+# Assembled aside and renamed at the end, so a folder at $final is complete.
+out="$repo/release/.partial-$version-$build"
 step "Packaging $name (${architectures[*]})"
 rm -rf "$out"
 mkdir -p "$out/stage"
@@ -154,8 +293,6 @@ elif [[ -n $commit ]]; then
   [[ -n $release_tag ]] && notes=$(git -C "$repo" tag -l --format='%(contents:body)' "$release_tag")
 fi
 
-sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
-size() { stat -f %z "$1"; }
 dmg_sha=$(sha "$dmg") zip_sha=$(sha "$zip")
 DMG_SHA=$dmg_sha ZIP_SHA=$zip_sha DMG_SIZE=$(size "$dmg") ZIP_SIZE=$(size "$zip") \
 VERSION=$version BUILD=$build MINIMUM_OS=$minimum_os COMMIT=$commit NAME=$name BASE=$base_url \
@@ -192,27 +329,8 @@ if [[ $signing == development || $signing == apple-development ]]; then
 elif [[ $notarized == false ]]; then
   echo "note: Developer ID signed but not notarized (no notary credentials); Gatekeeper will still block downloaded copies." >&2
 fi
-(( publish )) || { step "Packaged (not published): $out"; exit 0; }
-[[ $signing != developer-id || $notarized == true ]] \
-  || die "refusing to publish a Developer ID build that is not notarized (set up the notary key: scripts/developer-id-setup.sh notary)"
-
-wrangler() { (cd "$repo/website" && node scripts/cloudflare.mjs "$@"); }
-put() { # key file content-type cache-control
-  wrangler r2 object put "$bucket/$1" --file "$2" --content-type "$3" --cache-control "$4" --remote >/dev/null
-  echo "uploaded $1"
-}
-step "Uploading to R2 bucket $bucket"
-[[ -d $repo/website/node_modules ]] || (cd "$repo/website" && npm ci)
-put "releases/$name.dmg" "$dmg" application/x-apple-diskimage "public, max-age=31536000, immutable"
-put "releases/$name.zip" "$zip" application/zip "public, max-age=31536000, immutable"
-put "releases/$name.json" "$out/latest.json" application/json "public, max-age=31536000, immutable"
-put "latest.json" "$out/latest.json" application/json "public, max-age=60, must-revalidate"
-
-step "Verifying $base_url/download/latest"
-fetched="$out/verify-download.dmg"
-curl -sS -o /dev/null -w "latest -> %{http_code} %{redirect_url}\n" "$base_url/download/latest"
-curl -sSfL -o "$fetched" -w "download -> %{http_code} %{size_download} bytes %{url_effective}\n" "$base_url/download/latest"
-[[ $(sha "$fetched") == "$dmg_sha" ]] || die "downloaded DMG checksum does not match the upload"
-rm -f "$fetched"
-curl -sSf "$base_url/latest.json" | python3 -c 'import json,sys; m=json.load(sys.stdin); assert m["sha256"]==sys.argv[1], "latest.json is stale"; print("latest.json ->", m["version"], m["build"])' "$dmg_sha"
-step "Published $name: sha256 $dmg_sha"
+check_package "$out"
+rm -rf "$final"
+mv "$out" "$final"
+(( publish )) || { step "Packaged (not published): $final"; exit 0; }
+publish_package "$final"

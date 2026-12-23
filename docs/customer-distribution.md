@@ -24,13 +24,13 @@ A future distribution workflow should:
 - Package the signed app, submit it using `xcrun notarytool`, inspect the accepted result, staple the ticket to the app/disk image, and validate the staple and Gatekeeper assessment before hosting it.
 - Test a quarantined download on clean supported Macs: first launch, permissions, enabled gestures, optional voice, normal quit, update, and settings migration. Test both hardware architectures only if both are advertised.
 - Host a versioned downloadable artifact over HTTPS with a checksum, release notes, exact supported platforms, and clear support instructions. Add a verified download URL to the site only after these gates pass.
-- Implement and verify any paid licensing/activation and update mechanisms separately. A pricing page alone does not implement billing or entitlements. Automatic updating is not currently established by this change.
+- Implement and verify any paid licensing/activation and update mechanisms separately. A pricing page alone does not implement billing or entitlements. In-app updates already work (release.md).
 
 ## Current release pipeline
 
-Releases are cut with `scripts/tag-release.sh` and built by GitHub Actions
-(`.github/workflows/release.yml`, see [release.md](release.md)), which runs
-`scripts/release.sh`: it builds with `Rota/build.sh`, then packages
+Releases are cut with `scripts/tag-release.sh` and built on the developer's Mac,
+or by GitHub Actions once Developer ID is set up (see [release.md](release.md)).
+Either way `scripts/release.sh` does the work: it builds with `Rota/build.sh`, then packages
 `Rota-<version>-<build>.dmg` and `.zip`. The disk image opens to the
 familiar install window: Rota, an arrow, and the Applications folder
 (`scripts/make-dmg.sh`; the layout is written by a pinned `dmgbuild`, run
@@ -49,7 +49,7 @@ bundle identity and the running copy's own code-signing requirement) or, if
 the bundle cannot be replaced, offers the download.
 
 **Gatekeeper status:** this Mac has no Developer ID Application identity, so
-releases keep the local "Rotagivan Development" signature and are not
+releases are signed with an Apple Development certificate and are not
 notarized. Downloaded copies are quarantined, and on first launch macOS
 reports that it cannot verify the app. The user must click **Open Anyway** in
 System Settings → Privacy & Security once. The download page explains this

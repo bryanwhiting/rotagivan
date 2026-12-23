@@ -1,8 +1,9 @@
 import CryptoKit
 import Foundation
+import Network
 
 @main struct UpdateCheckerTests {
-    static func main() throws {
+    static func main() async throws {
         // Dotted numeric comparison, not string comparison.
         precondition(UpdateVersion.compare("1.10.0", "1.9.3") == .orderedDescending)
         precondition(UpdateVersion.compare("1.1.217", "1.1.217") == .orderedSame)
@@ -114,36 +115,50 @@ import Foundation
         precondition(!UpdateInstall.canReplace(bundleURL: URL(fileURLWithPath: "/Volumes/Rota 1.1.250/Rota.app")), "disk image")
         precondition(!UpdateInstall.canReplace(bundleURL: URL(fileURLWithPath: "/System/Applications/Calculator.app")), "read-only parent")
 
-        // The swap script waits for this process, keeps the old bundle until the copy succeeded, and quotes paths.
+        // The swap script waits for this process, copies beside the old bundle, then renames; paths are quoted.
         precondition(UpdateInstall.shellQuote("it's /Applications/Rota.app") == #"'it'\''s /Applications/Rota.app'"#)
         let script = UpdateInstall.swapScript(pid: 4242, staged: scratch.appendingPathComponent("unpacked/Rota.app"),
                                               target: URL(fileURLWithPath: "/Applications/Rota.app"), stagingDirectory: scratch)
         precondition(script.hasPrefix("#!/bin/sh\n"))
         precondition(script.contains("/bin/kill -0 4242"))
-        precondition(script.contains("/bin/mv '/Applications/Rota.app' \"$old\""))
-        precondition(script.contains("/usr/bin/ditto '\(scratch.path)/unpacked/Rota.app' '/Applications/Rota.app'"))
-        precondition(script.contains("/bin/mv \"$old\" '/Applications/Rota.app'; exit 1"), "restores the old bundle when ditto fails")
+        precondition(script.contains("/usr/bin/ditto '\(scratch.path)/unpacked/Rota.app' \"$new\""))
         precondition(script.contains("/usr/bin/open '/Applications/Rota.app'"))
-        precondition(script.contains("/bin/rm -rf '\(scratch.path)'"))
+        precondition(script.contains("/usr/bin/defaults write 'local.rota' update.swapFailure"))
+
         // Running the script against a scratch target performs the swap for real.
+        let domain = "local.rota.tests.update-swap.\(UUID().uuidString)"
         let target = scratch.appendingPathComponent("target/Rota.app")
-        let staged = scratch.appendingPathComponent("unpacked/Rota.app")
-        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: staged, withIntermediateDirectories: true)
-        try "old".write(to: target.appendingPathComponent("marker"), atomically: true, encoding: .utf8)
-        try "new".write(to: staged.appendingPathComponent("marker"), atomically: true, encoding: .utf8)
-        let swap = UpdateInstall.swapScript(pid: 1, staged: staged, target: target, stagingDirectory: scratch.appendingPathComponent("unpacked"))
-            .replacingOccurrences(of: "/usr/bin/open ", with: "/usr/bin/true ")
-            .replacingOccurrences(of: "/bin/kill -0 1 ", with: "/usr/bin/false ")
-        let scriptURL = scratch.appendingPathComponent("install.sh")
-        try swap.write(to: scriptURL, atomically: true, encoding: .utf8)
-        let swapStatus = try UpdateInstall.run("/bin/sh", [scriptURL.path])
-        precondition(swapStatus == 0, "swap script exited \(swapStatus)")
-        let marker = try String(contentsOf: target.appendingPathComponent("marker"), encoding: .utf8)
-        precondition(marker == "new")
-        precondition(!FileManager.default.fileExists(atPath: staged.path), "staging directory removed")
-        let leftovers = try FileManager.default.contentsOfDirectory(atPath: scratch.appendingPathComponent("target").path)
-        precondition(leftovers == ["Rota.app"], "no leftover previous bundle: \(leftovers)")
+        func swap(stagedExists: Bool, running: Bool = false) throws -> (status: Int32, marker: String, leftovers: [String], failure: String?) {
+            let staging = scratch.appendingPathComponent("staging"), staged = staging.appendingPathComponent("Rota.app")
+            for (bundle, text) in [(target, "old")] + (stagedExists ? [(staged, "new")] : []) {
+                try? FileManager.default.removeItem(at: bundle)
+                try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+                try text.write(to: bundle.appendingPathComponent("marker"), atomically: true, encoding: .utf8)
+            }
+            // pid 1 never exits: "running" checks that a live app is left alone, else pretend it quit.
+            let text = UpdateInstall.swapScript(pid: 1, staged: staged, target: target, stagingDirectory: staging, defaultsDomain: domain)
+                .replacingOccurrences(of: "/usr/bin/open ", with: "/usr/bin/true ")
+                .replacingOccurrences(of: "/bin/kill -0 1 ", with: running ? "/usr/bin/true " : "/usr/bin/false ")
+                .replacingOccurrences(of: "/bin/kill -TERM 1 ", with: "/usr/bin/true ")
+                .replacingOccurrences(of: "/bin/sleep 0.2", with: "/usr/bin/true")
+            let file = scratch.appendingPathComponent("install.sh")
+            try text.write(to: file, atomically: true, encoding: .utf8)
+            let status = try UpdateInstall.run("/bin/sh", [file.path])
+            precondition(!FileManager.default.fileExists(atPath: staging.path), "staging directory removed")
+            let failure = UserDefaults(suiteName: domain)?.string(forKey: UpdateInstall.swapFailureKey)
+            _ = try UpdateInstall.run("/usr/bin/defaults", ["delete", domain])
+            return (status, try String(contentsOf: target.appendingPathComponent("marker"), encoding: .utf8),
+                    try FileManager.default.contentsOfDirectory(atPath: target.deletingLastPathComponent().path), failure)
+        }
+        let swapped = try swap(stagedExists: true)
+        precondition(swapped.status == 0 && swapped.marker == "new" && swapped.leftovers == ["Rota.app"] && swapped.failure == nil, "\(swapped)")
+        let missing = try swap(stagedExists: false)
+        precondition(missing.status == 1 && missing.marker == "old" && missing.leftovers == ["Rota.app"], "\(missing)")
+        precondition(missing.failure?.contains("could not be copied") == true, "the reopened copy can say why: \(missing)")
+        let stuck = try swap(stagedExists: true, running: true)
+        precondition(stuck.status == 1 && stuck.marker == "old" && stuck.failure == "Rota did not quit in time.", "never swapped under a running app: \(stuck)")
+
+        try await downloadTests(scratch)
 
         // SHA-256 of a file matches CryptoKit over the same bytes.
         let blob = scratch.appendingPathComponent("blob")
@@ -160,6 +175,103 @@ import Foundation
             preconditionFailure("Calculator must not satisfy this binary's requirement")
         } catch UpdateInstall.Failure.signature {}
 
-        print("UpdateChecker tests passed: version/build ordering, OS minimum, daily schedule, skip, manifest decoding, HTTPS same-host downloads, in-app install plan, swap script, checksum, signature check.")
+        print("UpdateChecker tests passed: version/build ordering, OS minimum, daily schedule, skip, manifest decoding, HTTPS same-host downloads, in-app install plan, swap script, checksum, resumed and retried downloads, failure wording, signature check.")
     }
+
+    /// Dropped, refused and damaged downloads against a local HTTP server.
+    static func downloadTests(_ scratch: URL) async throws {
+        let body = Data((0..<4_000_000).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 >> 9) })
+        let sha = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+        let session = URLSession(configuration: .ephemeral)
+        let destination = scratch.appendingPathComponent("Rota.zip")
+        func fetch(_ server: FlakyServer, delays: [TimeInterval] = [0.01, 0.01]) async throws {
+            let plan = UpdateInstall.Plan(archive: URL(string: "http://127.0.0.1:\(server.port)/Rota.zip")!, sha256: sha)
+            try await UpdateInstall.fetch(plan, to: destination, session: session, delays: delays)
+        }
+
+        let dropped = try FlakyServer(body: body, script: [.drop(after: 2_500_000), .serve])
+        try await fetch(dropped)
+        precondition(dropped.ranges.count == 2 && dropped.ranges[1] > 0, "continues where it stopped: \(dropped.ranges)")
+        let busy = try FlakyServer(body: body, script: [.status(503), .serve])
+        try await fetch(busy)
+        precondition(busy.ranges.count == 2)
+        let damaged = try FlakyServer(body: body, script: [.damaged, .serve])
+        try await fetch(damaged)
+        precondition(damaged.ranges.count == 2)
+
+        func failure(_ script: [FlakyServer.Step]) async throws -> (UpdateInstall.Failure, Int) {
+            let server = try FlakyServer(body: body, script: script)
+            do { try await fetch(server) } catch let error as UpdateInstall.Failure { return (error, server.ranges.count) }
+            preconditionFailure("expected a failure")
+        }
+        guard case (.server(404), 1) = try await failure([.status(404)]) else { preconditionFailure("a missing file is not retried") }
+        guard case (.server(503), 3) = try await failure([.status(503), .status(503), .status(503)]) else { preconditionFailure("gives up after the retries") }
+        guard case (.checksumMismatch, 2) = try await failure([.damaged, .damaged]) else { preconditionFailure("a damaged file is fetched once more") }
+
+        precondition(UpdateInstall.explain(URLError(.notConnectedToInternet)) == "This Mac is offline.")
+        precondition(UpdateInstall.explain(URLError(.cannotFindHost)).contains("VPN"))
+        precondition(!UpdateInstall.isTransient(URLError(.serverCertificateUntrusted)) && UpdateInstall.isTransient(URLError(.timedOut)))
+
+        // Not enough room is reported before downloading.
+        try UpdateInstall.checkSpace(archiveSize: 1, at: [scratch])
+        do {
+            try UpdateInstall.checkSpace(archiveSize: 1 << 50, at: [scratch])
+            preconditionFailure("a petabyte archive cannot fit")
+        } catch UpdateInstall.Failure.diskFull {}
+
+        // Only day-old staging folders are swept.
+        let sweep = scratch.appendingPathComponent("sweep")
+        for name in ["rota-update-a", "other"] {
+            try FileManager.default.createDirectory(at: sweep.appendingPathComponent(name), withIntermediateDirectories: true)
+        }
+        UpdateInstall.removeStaleStaging(in: sweep)
+        precondition(try! FileManager.default.contentsOfDirectory(atPath: sweep.path).count == 2)
+        UpdateInstall.removeStaleStaging(in: sweep, now: Date().addingTimeInterval(2 * 86_400))
+        precondition(try! FileManager.default.contentsOfDirectory(atPath: sweep.path) == ["other"])
+    }
+}
+
+/// Answers each connection with the next step, recording the offset asked for.
+final class FlakyServer: @unchecked Sendable {
+    enum Step { case serve, damaged, drop(after: Int), status(Int) }
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "flaky-server")
+    private var recorded: [Int] = []
+    var ranges: [Int] { queue.sync { recorded } }
+    var port: UInt16 { listener.port!.rawValue }
+
+    init(body: Data, script: [Step]) throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        listener.newConnectionHandler = { [unowned self] connection in
+            connection.start(queue: queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, _, _ in
+                let request = String(decoding: data ?? Data(), as: UTF8.self).lowercased()
+                let offset = request.components(separatedBy: "range: bytes=").dropFirst().first
+                    .flatMap { Int($0.prefix { $0.isNumber }) } ?? 0
+                let step = self.recorded.count < script.count ? script[self.recorded.count] : .status(500)
+                self.recorded.append(offset)
+                var status = offset > 0 ? "206 Partial Content" : "200 OK", payload = body.suffix(from: offset), length = payload.count
+                switch step {
+                case .serve: break
+                case .damaged: payload = Data(repeating: 0, count: length)
+                case .drop(let count): payload = payload.prefix(count)
+                case .status(let code): status = "\(code) Error"; payload = Data(); length = 0
+                }
+                var head = "HTTP/1.1 \(status)\r\nContent-Length: \(length)\r\nETag: \"rota\"\r\nAccept-Ranges: bytes\r\nConnection: close\r\n"
+                if offset > 0 { head += "Content-Range: bytes \(offset)-\(body.count - 1)/\(body.count)\r\n" }
+                connection.send(content: Data((head + "\r\n").utf8) + payload, completion: .contentProcessed { _ in
+                    // Let the client read what was sent before the connection goes away.
+                    self.queue.asyncAfter(deadline: .now() + 0.3) { connection.cancel() }
+                })
+            }
+        }
+        listener.start(queue: queue)
+        precondition(ready.wait(timeout: .now() + 5) == .success, "local server did not start")
+    }
+
+    deinit { listener.cancel() }
 }

@@ -1,0 +1,36 @@
+---
+// The app's HUD map: the current HUD in the middle, its neighbours smaller
+// around it, all from the app's own projection. hud-map.ts moves the camera.
+import MiniWheel from "./MiniWheel.astro";
+import { map, project, wheels } from "../scripts/wheel-data";
+---
+
+<div class="hud-map" data-map role="group" aria-label="HUD map. Arrow keys move between HUDs.">
+  <div class="hud-map-stage">
+    {
+      map.map(({ wheel, x, y }) => {
+        const p = project(x, y);
+        const here = !x && !y;
+        return (
+          <button
+            type="button"
+            class="map-hud"
+            data-wheel={wheel}
+            data-x={x}
+            data-y={y}
+            data-name={wheels[wheel].name}
+            data-summary={wheels[wheel].summary}
+            tabindex={here ? 0 : -1}
+            aria-current={here ? "true" : undefined}
+            aria-label={`${wheels[wheel].name} HUD`}
+            style={`--x:${p.x.toFixed(1)};--y:${p.y.toFixed(1)};--s:${p.scale.toFixed(3)};opacity:${p.opacity.toFixed(3)};z-index:${here ? 2 : 1}`}
+          >
+            <MiniWheel wheel={wheel} />
+            <span>{wheels[wheel].name}</span>
+          </button>
+        );
+      })
+    }
+  </div>
+</div>
+<p class="map-note" role="status" aria-live="polite" data-map-note><b>{wheels.main.name}.</b> {wheels.main.summary}</p>

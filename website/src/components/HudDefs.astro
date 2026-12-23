@@ -1,0 +1,36 @@
+---
+// Gradients shared by every HUD drawn on the page: the ones ExplorerAirGlass
+// and ExplorerGlassLensView use. Rendered once.
+---
+
+<svg class="hud-defs" width="0" height="0" aria-hidden="true" focusable="false">
+  <defs>
+    <radialGradient id="hud-sheen" cx="0.35" cy="0.12" r="0.56">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.1"></stop>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"></stop>
+    </radialGradient>
+    <linearGradient id="hud-rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.55"></stop>
+      <stop offset="0.33" stop-color="#fff" stop-opacity="0.06"></stop>
+      <stop offset="0.67" stop-color="#fff" stop-opacity="0.1"></stop>
+      <stop offset="1" stop-color="#fff" stop-opacity="0.3"></stop>
+    </linearGradient>
+    <radialGradient id="lens-glow" cx="0" cy="0" r="139" gradientUnits="userSpaceOnUse">
+      <stop offset="0.53" stop-color="#94ccff" stop-opacity="0.55"></stop>
+      <stop offset="1" stop-color="#94ccff" stop-opacity="0.18"></stop>
+    </radialGradient>
+    <linearGradient id="lens-body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.16"></stop>
+      <stop offset="0.5" stop-color="#94ccff" stop-opacity="0.1"></stop>
+      <stop offset="1" stop-color="#fff" stop-opacity="0.04"></stop>
+    </linearGradient>
+    <linearGradient id="lens-edge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.55"></stop>
+      <stop offset="0.5" stop-color="#94ccff" stop-opacity="0.35"></stop>
+      <stop offset="1" stop-color="#fff" stop-opacity="0.1"></stop>
+    </linearGradient>
+    <filter id="lens-blur" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="5"></feGaussianBlur>
+    </filter>
+  </defs>
+</svg>

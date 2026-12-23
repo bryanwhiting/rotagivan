@@ -72,42 +72,33 @@ const pane = (id: string) => ({
 
     <div class="sw-page">
       <section {...pane("devices")}>
-        <p class="sw-lede">Choose what opens the wheel: an Apple trackpad, a ZSA Navigator, or a hotkey.</p>
+        <p class="sw-lede">Use an Apple trackpad, a ZSA Navigator, or both.</p>
         <div class="sw-cards">
           <div class="card sw-card">
             <h3 class="card-head"><Icon name="trackpad" />Apple trackpads</h3>
+            <p class="card-sub">Built-in and Magic Trackpads. macOS keeps the pointer and scrolling.</p>
             <div class="sw-rows">
               <div class="sw-row-item">
-                <span id="sw-open-with">Open the HUD with</span>
-                <div class="seg" role="radiogroup" aria-labelledby="sw-open-with" data-seg>
-                  <button type="button" role="radio" aria-checked="true" data-label="Tap">Tap</button>
-                  <button type="button" role="radio" aria-checked="false" data-label="Double tap">Double tap</button>
-                  <button type="button" role="radio" aria-checked="false" data-label="Swipe">Swipe</button>
-                </div>
+                <label for="sw-apple">Use Apple trackpad actions</label>
+                <button type="button" role="switch" class="switch" id="sw-apple" aria-checked="true"></button>
               </div>
               <div class="sw-row-item">
-                <label for="sw-tap-click">Tap to click</label>
-                <button type="button" role="switch" class="switch" id="sw-tap-click" aria-checked="true"></button>
+                <label for="sw-apple-mac">Allow Apple input on this Mac</label>
+                <button type="button" role="switch" class="switch" id="sw-apple-mac" aria-checked="true"></button>
               </div>
             </div>
           </div>
           <div class="card sw-card">
             <h3 class="card-head"><Icon name="devices" />ZSA Navigator</h3>
-            <p class="card-sub">Use the Navigator trackpad for taps and swipes, and tune how it responds.</p>
+            <p class="card-sub">Pointer, scrolling, tap actions and HUDs.</p>
             <div class="sw-rows">
               <div class="sw-row-item">
-                <span id="sw-radius-label">Tap movement</span>
-                <div class="stepper" data-stepper data-min="10" data-max="60" data-step="5" data-unit=" pt">
-                  <output aria-labelledby="sw-radius-label" aria-live="polite">30 pt</output>
-                  <span class="stepper-buttons">
-                    <button type="button" data-delta="-1" aria-label="Decrease tap movement"><Icon name="minus" /></button>
-                    <button type="button" data-delta="1" aria-label="Increase tap movement"><Icon name="plus" /></button>
-                  </span>
-                </div>
+                <label for="sw-nav">Use ZSA Navigator</label>
+                <button type="button" role="switch" class="switch" id="sw-nav" aria-checked="false"></button>
               </div>
               <div class="sw-row-item">
-                <label for="sw-hold-drag">Touch and hold to drag</label>
-                <button type="button" role="switch" class="switch" id="sw-hold-drag" aria-checked="true"></button>
+                <label for="sw-share">Share tap and swipe actions</label>
+                <button type="button" role="switch" class="switch" id="sw-share" aria-checked="true"></button>
               </div>
             </div>
           </div>
@@ -141,31 +132,29 @@ const pane = (id: string) => ({
             </div>
           </div>
           <div class="sw-preview">
-            <MiniWheel id="sw-mini" lit={1} icons={false} class="sw-mini" />
+            <MiniWheel wheel="main" lit={1} class="sw-mini" />
             <span class="sw-preview-label" data-preview-label>8 tiles</span>
           </div>
         </div>
       </section>
 
       <section {...pane("actions")}>
-        <p class="sw-lede">Give an app its own gestures and shortcuts. Chain keystrokes and launches into macros.</p>
+        <p class="sw-lede">Every key, gesture and macro in one list, with conflicts marked.</p>
         <div class="sw-cards">
           <div class="card sw-card">
-            <h3 class="card-head"><Icon name="rules" />Rules per app</h3>
-            <p class="card-sub">They apply while that app is in front.</p>
+            <h3 class="card-head"><Icon name="keyboard" />Macros</h3>
             <ul class="sw-list">
-              <li><span class="app-badge" style="--hue:212">X</span>Xcode<span class="muted">3 rules</span></li>
-              <li><span class="app-badge" style="--hue:330">F</span>Figma<span class="muted">2 rules</span></li>
-              <li><span class="app-badge" style="--hue:28">P</span>Preview<span class="muted">1 rule</span></li>
+              <li>Start work<span class="keys"><kbd>⌃</kbd><kbd>⌥</kbd><kbd>W</kbd></span></li>
+              <li>Screenshot<span class="keys"><kbd>⌃</kbd><kbd>⌥</kbd><kbd>4</kbd></span></li>
+              <li>Wrap up<span class="keys"><kbd>⌃</kbd><kbd>⌥</kbd><kbd>Q</kbd></span></li>
             </ul>
           </div>
           <div class="card sw-card">
-            <h3 class="card-head"><Icon name="keyboard" />Macros</h3>
-            <p class="card-sub">One organizer shows every key, gesture and conflict.</p>
+            <h3 class="card-head"><Icon name="rules" />App overrides</h3>
+            <p class="card-sub">Gestures that apply only while that app is in front.</p>
             <ul class="sw-list">
-              <li>Start work<span class="keys"><kbd>⌃</kbd><kbd>⌥</kbd><kbd>W</kbd></span></li>
-              <li>Screenshot to Preview<span class="keys"><kbd>⌃</kbd><kbd>⌥</kbd><kbd>4</kbd></span></li>
-              <li>Wrap up<span class="keys"><kbd>⌃</kbd><kbd>⌥</kbd><kbd>Q</kbd></span></li>
+              <li><span class="app-badge" style="--hue:212">X</span>Xcode<span class="muted">3 actions</span></li>
+              <li><span class="app-badge" style="--hue:28">P</span>Preview<span class="muted">1 action</span></li>
             </ul>
           </div>
         </div>
@@ -178,13 +167,16 @@ const pane = (id: string) => ({
         </p>
         <div class="sw-cards">
           <div class="card sw-card">
-            <h3 class="card-head"><Icon name="voice" />Voice mode</h3>
-            <p class="card-sub">Uses your own OpenAI or OpenRouter key. Nothing runs until you confirm.</p>
+            <h3 class="card-head"><Icon name="voice" />Action matching</h3>
+            <p class="card-sub">Uses your own OpenAI or OpenRouter key.</p>
             <div class="sw-rows">
               <div class="sw-row-item">
-                <span>Provider</span>
-                <span class="select" aria-hidden="true">OpenAI<Icon name="chevronUpDown" /></span>
-                <span class="visually-hidden">OpenAI</span>
+                <label for="sw-listen">Start listening when HUD opens</label>
+                <button type="button" role="switch" class="switch" id="sw-listen" aria-checked="false"></button>
+              </div>
+              <div class="sw-row-item">
+                <label for="sw-auto">Auto-select</label>
+                <button type="button" role="switch" class="switch" id="sw-auto" aria-checked="false"></button>
               </div>
               <div class="sw-row-item">
                 <span>Start voice mode</span>
@@ -196,67 +188,68 @@ const pane = (id: string) => ({
           <div class="voice-hud">
             <p class="voice-heard"><span class="visually-hidden">Example: you say </span>“open Slack”</p>
             <ol>
-              <li class="hot"><span>Slack</span><kbd>1</kbd></li>
-              <li><span>#general</span><kbd>2</kbd></li>
-              <li><span>Start work</span><kbd>3</kbd></li>
+              <li class="hot">Slack</li>
+              <li>#general</li>
+              <li>Start work</li>
             </ol>
           </div>
         </div>
       </section>
 
       <section {...pane("pointer")}>
-        <p class="sw-lede">Pointer speed and scrolling for the Navigator, in layers you switch with a key.</p>
+        <p class="sw-lede">Pointer, scrolling and dragging for the ZSA Navigator. macOS keeps control of Apple trackpads.</p>
         <div class="sw-cards">
           <div class="card sw-card">
-            <h3 class="card-head"><Icon name="layers" />Pointer layer</h3>
+            <h3 class="card-head"><Icon name="pointer" />Scrolling</h3>
             <div class="sw-rows">
               <div class="sw-row-item">
-                <span id="sw-layer">Layer</span>
-                <div class="seg" role="radiogroup" aria-labelledby="sw-layer" data-seg>
-                  <button type="button" role="radio" aria-checked="true" data-label="Normal">Normal</button>
-                  <button type="button" role="radio" aria-checked="false" data-label="Precision">Precision</button>
-                </div>
+                <label for="sw-invert">Invert vertical</label>
+                <button type="button" role="switch" class="switch" id="sw-invert" aria-checked="false"></button>
               </div>
               <div class="sw-row-item">
-                <label for="sw-kinetic">Kinetic scrolling</label>
-                <button type="button" role="switch" class="switch" id="sw-kinetic" aria-checked="true"></button>
+                <label for="sw-coast">After-scroll coasting</label>
+                <button type="button" role="switch" class="switch" id="sw-coast" aria-checked="true"></button>
               </div>
             </div>
           </div>
           <div class="card sw-card">
-            <h3 class="card-head"><Icon name="profiles" />Profiles</h3>
-            <p class="card-sub">Keep a work setup and a home setup, each with its own HUDs, gestures and shortcuts.</p>
-            <ul class="sw-list">
-              <li><span class="app-badge plain">W</span>Work<Icon name="check" class="check" /></li>
-              <li><span class="app-badge plain">H</span>Home</li>
-            </ul>
+            <h3 class="card-head"><Icon name="trackpad" />Dragging</h3>
+            <div class="sw-rows">
+              <div class="sw-row-item">
+                <label for="sw-drag">Tap, then touch and hold to drag</label>
+                <button type="button" role="switch" class="switch" id="sw-drag" aria-checked="true"></button>
+              </div>
+              <div class="sw-row-item">
+                <label for="sw-regrip">Allow re-grip while dragging</label>
+                <button type="button" role="switch" class="switch" id="sw-regrip" aria-checked="true"></button>
+              </div>
+            </div>
           </div>
         </div>
       </section>
 
       <section {...pane("general")}>
-        <p class="sw-lede">Startup, updates, and the local tools allowed to change your setup.</p>
+        <p class="sw-lede">Permissions and startup belong to this Mac.</p>
         <div class="sw-cards">
           <div class="card sw-card">
-            <h3 class="card-head"><Icon name="update" />Updates</h3>
-            <p class="card-sub">Rota checks for a new version once a day and installs it in place when you say so.</p>
+            <h3 class="card-head"><Icon name="power" />Startup</h3>
             <div class="sw-rows">
               <div class="sw-row-item">
                 <label for="sw-login">Launch at login</label>
                 <button type="button" role="switch" class="switch" id="sw-login" aria-checked="true"></button>
               </div>
               <div class="sw-row-item">
-                <label for="sw-daily">Check for updates daily</label>
-                <button type="button" role="switch" class="switch" id="sw-daily" aria-checked="true"></button>
+                <label for="sw-history">Search Chrome history in the launcher</label>
+                <button type="button" role="switch" class="switch" id="sw-history" aria-checked="false"></button>
               </div>
             </div>
           </div>
           <div class="card sw-card">
-            <h3 class="card-head"><Icon name="terminal" />Local agents</h3>
-            <p class="card-sub">Let Claude Code or another MCP client on your Mac edit your tiles and bookmarks.</p>
+            <h3 class="card-head"><Icon name="terminal" />Agents (MCP)</h3>
+            <p class="card-sub">Let AI agents on this Mac read and edit bookmarks, HUD tiles and voice keywords.</p>
             <div class="sw-rows">
               <div class="sw-row-item">
-                <label for="sw-agents">Allow local agents</label>
+                <label for="sw-agents">Allow local agents (MCP)</label>
                 <button type="button" role="switch" class="switch" id="sw-agents" aria-checked="false"></button>
               </div>
             </div>
@@ -265,29 +258,18 @@ const pane = (id: string) => ({
       </section>
 
       <section {...pane("sync")}>
-        <p class="sw-lede">Encrypted sync between your Macs, or a plain settings file in a folder you pick.</p>
+        <p class="sw-lede">Keep settings in the cloud (encrypted) or in a local file you can put in git.</p>
         <div class="sw-cards">
           <div class="card sw-card">
-            <h3 class="card-head"><Icon name="sync" />Sync</h3>
+            <h3 class="card-head"><Icon name="sync" />Where should your settings live?</h3>
+            <p class="card-sub">You can switch later. Nothing is copied until you choose.</p>
             <div class="sw-rows">
               <div class="sw-row-item">
-                <span id="sw-sync-mode">Keep settings in</span>
-                <div class="seg" role="radiogroup" aria-labelledby="sw-sync-mode" data-seg>
-                  <button type="button" role="radio" aria-checked="true" data-label="Rota Sync">Rota Sync</button>
-                  <button type="button" role="radio" aria-checked="false" data-label="A folder">A folder</button>
+                <div class="seg" role="radiogroup" aria-label="Where settings live" data-seg>
+                  <button type="button" role="radio" aria-checked="true" data-label="Cloud sync">Cloud sync</button>
+                  <button type="button" role="radio" aria-checked="false" data-label="Local file">Local file</button>
                 </div>
               </div>
-              <div class="sw-row-item">
-                <span>Status</span>
-                <span class="status-dot">Up to date · 2 Macs</span>
-              </div>
-            </div>
-          </div>
-          <div class="card sw-card">
-            <h3 class="card-head"><Icon name="download" />Backup and updates</h3>
-            <p class="card-sub">Export everything to one file, or fetch the newest Rota now.</p>
-            <div class="sw-buttons">
-              <a class="button secondary small" href="/download/">Download latest</a>
             </div>
           </div>
         </div>
@@ -300,7 +282,3 @@ const pane = (id: string) => ({
     <span>Changes save automatically</span>
   </div>
 </div>
-
-<script>
-  import "../scripts/settings-window";
-</script>

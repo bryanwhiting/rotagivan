@@ -28,6 +28,12 @@ import Foundation
         precondition(!gate.accept(otherApple, touching: false))
         precondition(gate.accept(otherApple, touching: true), "Fresh contact works after restart lift")
         precondition(!gate.accept(.navigator, touching: true, lockedTo: otherApple), "Navigator cannot preempt a source-locked HUD/calibration")
+        gate.reset(draining: .navigator)
+        gate.endDrain(of: .navigator)
+        precondition(gate.accept(.navigator, touching: true), "A reconnected device keeps its first touch")
+        gate.reset(draining: apple)
+        gate.endDrains()
+        precondition(gate.accept(apple, touching: true), "Waking keeps the first touch")
         print("Trackpad input routing passed: device ownership, competing-contact draining, HUD/calibration locks, and reset.")
     }
 }

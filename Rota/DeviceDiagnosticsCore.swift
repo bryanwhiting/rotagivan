@@ -17,13 +17,14 @@ struct InputEventRecord: Equatable {
         self.uptime = uptime
         self.source = source
         scanTime = report.scanTime
-        let down = report.contacts.filter(\.touching)
-        touching = down.count
-        confident = down.filter(\.confident).count
         buttonDown = report.buttonDown
-        contactID = down.first?.id
-        x = down.first?.x
-        y = down.first?.y
+        touching = 0
+        confident = 0
+        for contact in report.contacts where contact.touching {
+            if touching == 0 { contactID = contact.id; x = contact.x; y = contact.y }
+            touching += 1
+            if contact.confident { confident += 1 }
+        }
     }
 
     var sample: ReportSample {

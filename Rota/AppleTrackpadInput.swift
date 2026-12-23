@@ -62,12 +62,22 @@ final class AppleTrackpadInput {
     private struct Session {
         let device: UnsafeRawPointer
         let identity: DeviceIdentity
+        let incarnation: UInt64
         let sink: AppleTrackpadCallbackSink
     }
 
     private var symbols: AppleMultitouchSymbols?
     private var deviceList: CFArray?
     private var sessions: [Session] = []
+    /// Registry entries behind the last full enumeration. A trackpad that drops
+    /// and returns between refreshes keeps its device ID but gets a new entry,
+    /// and its old handle never delivers another frame.
+    private var knownIncarnations: [UInt64] = []
+    /// How often the current entries were walked in full. A Bluetooth trackpad
+    /// can appear before its name does, so keep looking for a few refreshes.
+    private var walks = 0
+    private static let settledWalks = 5
+    private var needsRetry = false
     private var refreshTimer: Timer?
     private var wakeObserver: NSObjectProtocol?
     private var running = false
@@ -132,15 +142,22 @@ final class AppleTrackpadInput {
     private func rebuildDevices(force: Bool) {
         guard running, let symbols else { return }
         guard let unmanagedList = symbols.createList() else {
+            walks = 0
             tearDownDevices()
             setStatus(.unavailable("Apple trackpad enumeration is unavailable."))
             return
         }
         let newList = unmanagedList.takeRetainedValue()
+        // Cheap check first: the full walk below reads whole registry property
+        // tables on the main thread, and this runs every two seconds.
+        let incarnations = Self.incarnations(in: newList, symbols: symbols)
+        if incarnations != knownIncarnations { walks = 0 }
+        if !force, !needsRetry, walks >= Self.settledWalks, !incarnations.contains(0) { return }
         let candidates = Self.trackpads(in: newList, symbols: symbols)
-        let currentIDs = Set(sessions.map(\.identity))
-        let candidateIDs = Set(candidates.map(\.identity))
-        if !force, currentIDs == candidateIDs { return }
+        knownIncarnations = incarnations
+        walks += 1
+        if !force, !needsRetry, sessions.count == candidates.count,
+           zip(sessions, candidates).allSatisfy({ $0.identity == $1.identity && $0.incarnation == $1.incarnation }) { return }
 
         if !sessions.isEmpty { setStatus(.looking) }
         generation &+= 1
@@ -154,13 +171,28 @@ final class AppleTrackpadInput {
         // The create-rule array owns its borrowed device elements. Keep it
         // alive until every corresponding stream has been stopped.
         deviceList = newList
+        needsRetry = false
         for candidate in candidates {
             let sink = AppleTrackpadCallbackSink(owner: self, generation: generation,
                                                   identity: candidate.identity)
             AppleTrackpadCallbackRegistry.shared.install(sink, for: candidate.device)
             symbols.register(candidate.device, AppleMultitouchCallbackBridge.callback)
-            _ = symbols.start(candidate.device, 0)
-            sessions.append(Session(device: candidate.device, identity: candidate.identity, sink: sink))
+            guard symbols.start(candidate.device, 0) == 0 else {
+                // Not streaming, so do not report it as monitored.
+                symbols.unregister?(candidate.device, AppleMultitouchCallbackBridge.callback)
+                AppleTrackpadCallbackRegistry.shared.remove(sink, for: candidate.device)
+                continue
+            }
+            sessions.append(Session(device: candidate.device, identity: candidate.identity,
+                                    incarnation: candidate.incarnation, sink: sink))
+        }
+        guard !sessions.isEmpty else {
+            // Retry on the next refresh. With another trackpad working, wait for
+            // a reconnect or wake instead: a rebuild would cut off its touches.
+            needsRetry = true
+            deviceList = nil
+            setStatus(.looking)
+            return
         }
         setStatus(.connected(sessions.map(\.identity).sorted { $0.deviceID < $1.deviceID }))
     }
@@ -203,8 +235,10 @@ final class AppleTrackpadInput {
     }
 
     static func report(from frame: AppleMultitouchFrame) -> TrackpadReport? {
-        let contactIDs = frame.contacts.map { UInt8(truncatingIfNeeded: $0.identifier) }
-        guard Set(contactIDs).count == contactIDs.count else { return nil }
+        for (index, contact) in frame.contacts.enumerated() {
+            let id = UInt8(truncatingIfNeeded: contact.identifier)
+            if frame.contacts[..<index].contains(where: { UInt8(truncatingIfNeeded: $0.identifier) == id }) { return nil }
+        }
         let units = Self.unitsPerMillimeter
         let contacts = frame.contacts.map { contact in
             let millimetersArePlausible = contact.millimetersX.isFinite && contact.millimetersY.isFinite &&
@@ -246,6 +280,20 @@ final class AppleTrackpadInput {
     private struct Candidate {
         let device: UnsafeRawPointer
         let identity: DeviceIdentity
+        let incarnation: UInt64
+    }
+
+    /// Zero when this macOS cannot name the device's registry entry.
+    private static func incarnation(of device: UnsafeRawPointer, symbols: AppleMultitouchSymbols) -> UInt64 {
+        var entry: UInt64 = 0
+        guard let service = symbols.getService?(device), service != 0,
+              IORegistryEntryGetRegistryEntryID(service, &entry) == KERN_SUCCESS else { return 0 }
+        return entry
+    }
+
+    private static func incarnations(in list: CFArray, symbols: AppleMultitouchSymbols) -> [UInt64] {
+        (0..<CFArrayGetCount(list)).compactMap { CFArrayGetValueAtIndex(list, $0) }
+            .map { incarnation(of: $0, symbols: symbols) }.sorted()
     }
 
     private static func trackpads(in list: CFArray, symbols: AppleMultitouchSymbols) -> [Candidate] {
@@ -281,7 +329,8 @@ final class AppleTrackpadInput {
 
             let identity = DeviceIdentity(deviceID: deviceID,
                 name: isBuiltIn ? "Built-in Trackpad" : "Magic Trackpad", isBuiltIn: isBuiltIn)
-            resultByID[deviceID] = Candidate(device: device, identity: identity)
+            resultByID[deviceID] = Candidate(device: device, identity: identity,
+                incarnation: incarnation(of: device, symbols: symbols))
         }
         return resultByID.values.sorted { $0.identity.deviceID < $1.identity.deviceID }
     }

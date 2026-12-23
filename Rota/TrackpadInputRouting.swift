@@ -47,4 +47,9 @@ struct TrackpadInputRouting {
         self = Self()
         if let source { drain.insert(source) }
     }
+
+    /// The device is gone, so its lift will never arrive. Without this its
+    /// first touch after reconnecting would be discarded.
+    mutating func endDrain(of source: TrackpadInputSource) { drain.remove(source) }
+    mutating func endDrains() { drain.removeAll() }
 }

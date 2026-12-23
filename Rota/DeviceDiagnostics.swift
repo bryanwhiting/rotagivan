@@ -5,8 +5,7 @@ import SwiftUI
 @preconcurrency import IOKit.hid
 
 /// Reads the Navigator directly from IOKit on its own thread for a few
-/// seconds. Arrival times here are true arrival times, unlike the app path,
-/// whose callback runs on the main run loop and waits behind UI work.
+/// seconds, without the app path's routing and gesture work.
 final class NavigatorReportProbe: @unchecked Sendable {
     private let lock = NSLock()
     private var samples: [ReportSample] = []

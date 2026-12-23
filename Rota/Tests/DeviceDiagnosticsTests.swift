@@ -23,6 +23,12 @@ struct DeviceDiagnosticsTests {
         precondition(zip(recent, recent.dropFirst()).allSatisfy { $0.uptime < $1.uptime }, "Ring reads in time order")
         recorder.record(frame(x: 0, scan: 0, touching: false), from: .apple(7), at: 3)
         precondition(recorder.recent.last?.source == .apple(7) && recorder.recent.last?.touching == 0)
+        let hover = FingerContact(id: 1, x: 1, y: 1, touching: false, confident: true)
+        let first = FingerContact(id: 2, x: 20, y: 30, touching: true, confident: false)
+        let second = FingerContact(id: 3, x: 40, y: 50, touching: true, confident: true)
+        let mixed = InputEventRecord(TrackpadReport(contacts: [hover, first, second], buttonDown: true, scanTime: 9), from: .navigator, at: 4)
+        precondition(mixed.touching == 2 && mixed.confident == 1 && mixed.buttonDown && mixed.scanTime == 9)
+        precondition(mixed.contactID == 2 && mixed.x == 20 && mixed.y == 30, "The first touching finger is recorded")
         recorder.reset()
         precondition(recorder.recent.isEmpty)
 

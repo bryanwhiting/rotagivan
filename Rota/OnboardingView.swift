@@ -554,7 +554,7 @@ struct OnboardingView: View {
     // MARK: Second Mac
 
     private var transferReady: Bool {
-        guard sync.error == nil, !sync.busy else { return false }
+        guard sync.error == nil, sync.blocked == nil, !sync.busy else { return false }
         return sync.mode == .local || (sync.mode == .cloud && sync.unlocked && sync.lastChecked != nil)
     }
 
@@ -572,7 +572,7 @@ struct OnboardingView: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            if let error = (sync.mode == .local ? folderError : nil) ?? sync.error {
+            if let error = (sync.mode == .local ? folderError : nil) ?? sync.error ?? sync.blocked {
                 Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("onboarding-transfer-error")
             }

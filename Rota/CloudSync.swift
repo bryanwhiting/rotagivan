@@ -83,6 +83,10 @@ struct SyncState: Codable, Equatable, Sendable {
     /// they were last seen to change.
     var seen: String
     var editedAt: Double
+    /// Settings file only: the version before this Mac's own latest writes. When
+    /// a sync service reports a conflict, `base` is one of the two sides; this is
+    /// what both sides started from.
+    var ancestor: SettingsTree? = nil
 }
 extension SyncState {
     private struct Coder { static let format = NSData.CompressionAlgorithm.lzfse }

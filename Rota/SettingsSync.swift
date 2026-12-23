@@ -130,6 +130,7 @@ struct SyncCredentials {
     private let applyOverride: ((AppConfiguration) -> Void)?
     private let deviceName: String
     private let git: GitRunner
+    private let conflicts: @Sendable (URL) -> [SettingsFile.ConflictCopy]
     private var local: SettingsFile?
     private var watcher: SettingsFileWatcher?
     private var observers = Set<AnyCancellable>()
@@ -156,6 +157,7 @@ struct SyncCredentials {
          transport: ((URLRequest) async throws -> (Data, URLResponse))? = nil,
          snapshot: (() -> AppConfiguration)? = nil, apply: ((AppConfiguration) -> Void)? = nil,
          localFolder: URL? = nil, git: GitRunner = GitRunner(),
+         conflicts: @escaping @Sendable (URL) -> [SettingsFile.ConflictCopy] = SettingsFile.ConflictCopy.iCloud,
          deviceName: String = Host.current().localizedName ?? ProcessInfo.processInfo.hostName) {
         self.store = store; self.hid = hid; self.defaults = defaults; self.automatic = automatic
         self.credentials = credentials
@@ -165,7 +167,7 @@ struct SyncCredentials {
         self.transport = transport ?? { try await session.data(for: $0) }
         self.snapshot = snapshot ?? { AppConfiguration(store: store) }
         applyOverride = apply
-        self.git = git
+        self.git = git; self.conflicts = conflicts
         self.deviceName = String(deviceName.prefix(64))
         mode = defaults.string(forKey: Self.modeKey).flatMap(SyncMode.init(rawValue:))
         self.localFolder = localFolder ?? defaults.string(forKey: Self.folderKey).map { URL(fileURLWithPath: $0, isDirectory: true) } ?? Self.defaultLocalFolder
@@ -355,6 +357,8 @@ struct SyncCredentials {
             account = nil
             SyncSecrets.store([:], defaults); savedSecretNames = []
             defaults.removeObject(forKey: stateKey(cloudID(signed)))
+            defaults.removeObject(forKey: legacyStateKey(signed))
+            notice = nil; blocked = nil
             updateStatusForMode()
         } catch { self.error = error.localizedDescription }
     }
@@ -368,15 +372,17 @@ struct SyncCredentials {
         do {
             let oldMaster = try await Task.detached { try SyncCrypto.masterKey(email: email, password: current) }.value
             let newMaster = try await Task.detached { try SyncCrypto.masterKey(email: email, password: new) }.value
+            // Remembered until it is done: the cloud copy is still sealed with
+            // the old key, and nobody else can open it if writing it again fails.
+            defaults.set(true, forKey: resealKey(cloudID(signed)))
             var replacement: SyncAccount = try await request("password", method: "POST",
                 payload: ["currentPassword": SyncCrypto.loginSecret(master: oldMaster),
                           "newPassword": SyncCrypto.loginSecret(master: newMaster)], token: account?.token ?? signed.token)
             replacement.master = newMaster
             try await credentials.save(replacement, server)
             account = replacement
-            // The cloud copy is still sealed with the old key: write it again.
             busy = false
-            await synchronize(trigger: .manual, replaceShared: true)
+            await synchronize(trigger: .manual)
         } catch { self.error = error.localizedDescription }
     }
     /// Logins last 30 days. The saved key can renew one silently, so sync only
@@ -463,7 +469,7 @@ struct SyncCredentials {
         localFolder = url
         defaults.set(url.path, forKey: Self.folderKey)
         local = nil; watcher?.stop(); watcher = nil
-        error = nil
+        error = nil; notice = nil; blocked = nil
         updateStatusForMode()
         Task { await synchronizeAutomatically(trigger: .manual) }
     }
@@ -481,7 +487,7 @@ struct SyncCredentials {
     private func localEngine() -> SettingsFile {
         if let local { return local }
         adoptLegacyDefaultFolder()
-        let engine = SettingsFile(folder: localFolder, git: git, device: deviceName)
+        let engine = SettingsFile(folder: localFolder, git: git, device: deviceName, conflicts: conflicts)
         local = engine
         watch(engine)
         return engine
@@ -507,7 +513,6 @@ struct SyncCredentials {
         for _ in 0..<600 where running || busy { try? await Task.sleep(nanoseconds: 50_000_000) }
         guard !shuttingDown else { return }
         await synchronizeAutomatically(trigger: .manual)
-        lastChecked = Date()
     }
 
     func synchronizeAutomatically(trigger: SyncTrigger = .manual) async { await synchronize(trigger: trigger) }
@@ -534,16 +539,20 @@ struct SyncCredentials {
         repeat {
             again = nil
             do {
+                let checked: Bool
                 switch mode {
-                case .cloud: try await cloudCycle(trigger: trigger, replaceShared: replaceShared)
-                case .local: try await localCycle(trigger: trigger, replaceShared: replaceShared)
+                case .cloud: checked = try await cloudCycle(trigger: trigger, replaceShared: replaceShared)
+                case .local: checked = try await localCycle(trigger: trigger, replaceShared: replaceShared)
                 case nil: return
                 }
-                consecutiveFailures = 0; error = nil
+                // Most local changes are not edits (switching apps is one). They
+                // say nothing about an earlier failure, so it stays on screen.
+                if checked { consecutiveFailures = 0; error = nil }
             } catch {
                 guard !shuttingDown else { return }
                 report(error)
-                return
+                // Interrupted by a new home or account: that request is waiting.
+                if again == nil { return }
             }
             trigger = again ?? trigger; replaceShared = false
         } while again != nil
@@ -571,17 +580,22 @@ struct SyncCredentials {
     }
 
     private func stateKey(_ home: String) -> String { "sync.state.v3." + SyncFiles.digest(Data(home.utf8)) }
+    private func resealKey(_ home: String) -> String { "sync.reseal." + SyncFiles.digest(Data(home.utf8)) }
+    private func legacyStateKey(_ account: SyncAccount) -> String { "sync.cloud.v2." + SyncFiles.digest(Data(cloudID(account).utf8)) }
     private func cloudID(_ account: SyncAccount) -> String { server + "/" + account.userID }
     private func loadState(_ home: String) -> SyncState? {
         defaults.data(forKey: stateKey(home)).flatMap { try? SyncState(archived: $0) }
     }
     private func saveState(_ state: SyncState, _ home: String) { defaults.set(try? state.archived(), forKey: stateKey(home)) }
 
-    private func cloudCycle(trigger: SyncTrigger, replaceShared: Bool) async throws {
-        guard let signed = account else { syncStatus = "Sign in to sync your settings and API keys."; return }
-        guard let master = signed.master else { syncStatus = "Enter your password to unlock sync on this Mac."; return }
+    /// False when there was nothing to do and the shared copy was not looked at.
+    private func cloudCycle(trigger: SyncTrigger, replaceShared: Bool) async throws -> Bool {
+        guard let signed = account else { syncStatus = "Sign in to sync your settings and API keys."; return false }
+        guard let master = signed.master else { syncStatus = "Enter your password to unlock sync on this Mac."; return false }
+        let resealing = defaults.bool(forKey: resealKey(cloudID(signed)))
         let email = try SyncCrypto.normalizedEmail(signed.email), userID = signed.userID, activeID = snapshot().activeConfigurationID
         let home = SyncHome(id: cloudID(signed), includesSecrets: true, fetch: { [weak self] known, _ in
+            let known = resealing ? nil : known
             guard let self else { throw SyncFailure.cancelled }
             let record: CloudSettings
             do { record = try await self.authorized(userID, "settings", method: "GET", ifNoneMatch: known.map { "\"\($0)\"" }) }
@@ -598,6 +612,8 @@ struct SyncCredentials {
                 do {
                     let data = try SyncCrypto.open(wire, master: master, email: email, revision: Int64(record.revision))
                     return SyncRemote(token: token, content: .document(try SyncDocument.decode(data)))
+                } catch SyncCrypto.Failure.wrongKey where resealing {
+                    return SyncRemote(token: token, content: .empty)
                 } catch {
                     let reason = (error as? SyncCrypto.Failure)?.errorDescription
                         ?? "The cloud copy was saved by a different version of Rota. Update Rota on this Mac first. (\(error.localizedDescription))"
@@ -615,35 +631,42 @@ struct SyncCredentials {
                 return String(saved.revision)
             } catch let api as SyncAPIError where api.status == 409 { throw SyncFailure.raced }
         })
-        try await cycle(home, trigger: trigger, replaceShared: replaceShared, stillCurrent: { [weak self] in
+        let checked = try await cycle(home, trigger: resealing ? .manual : trigger, replaceShared: replaceShared, stillCurrent: { [weak self] in
             self?.mode == .cloud && self?.account?.userID == userID
         })
+        if checked {
+            if resealing, account?.master == master { defaults.removeObject(forKey: resealKey(cloudID(signed))) }
+            // Once there is a state in this format, the old one would only mislead.
+            if defaults.data(forKey: legacyStateKey(signed)) != nil { defaults.removeObject(forKey: legacyStateKey(signed)) }
+        }
+        return checked
     }
 
-    private func localCycle(trigger: SyncTrigger, replaceShared: Bool) async throws {
+    private func localCycle(trigger: SyncTrigger, replaceShared: Bool) async throws -> Bool {
         let file = localEngine()
         let repository = await file.isRepository
         // A pull that fails (offline, say) must not stop the file itself from syncing.
         var gitFailure: Error?
-        if repository, gitAutoPull, trigger != .fileChange, trigger != .localChange {
+        if repository, gitAutoPull, !replaceShared, trigger != .fileChange, trigger != .localChange {
             do { try await file.pull() } catch { gitFailure = error }
         }
         let home = SyncHome(id: "file:" + file.folder.path, includesSecrets: false,
             fetch: { known, base in try await file.fetch(known: known, base: base) },
             write: { document, token in try await file.write(document.tree, token: token) })
-        try await cycle(home, trigger: trigger, replaceShared: replaceShared, stillCurrent: { [weak self] in
+        guard try await cycle(home, trigger: trigger, replaceShared: replaceShared, stillCurrent: { [weak self] in
             self?.mode == .local && self?.local === file
-        })
+        }) else { return false }
         watch(file)
         if repository, gitAutoCommit, gitFailure == nil {
             do {
                 try await file.commitAndPush()
                 // A push that lost the race pulled another Mac's edits in.
-                try await cycle(home, trigger: .fileChange, replaceShared: false, stillCurrent: { [weak self] in self?.local === file })
+                _ = try await cycle(home, trigger: .fileChange, replaceShared: false, stillCurrent: { [weak self] in self?.local === file })
             } catch { gitFailure = error }
         }
         await refreshGitState(file)
         if let gitFailure { throw gitFailure }
+        return true
     }
 
     private func currentTree(_ home: SyncHome) async throws -> SettingsTree {
@@ -651,7 +674,7 @@ struct SyncCredentials {
         return try await Task.detached(priority: .utility) { try PortableSettings.tree(configuration, secrets: secrets) }.value
     }
 
-    private func cycle(_ home: SyncHome, trigger: SyncTrigger, replaceShared: Bool, stillCurrent: () -> Bool) async throws {
+    private func cycle(_ home: SyncHome, trigger: SyncTrigger, replaceShared: Bool, stillCurrent: () -> Bool) async throws -> Bool {
         var state = loadState(home.id)
         // Record that there is an unsent edit, and when it was made, before
         // anything can fail: the time decides who wins if another Mac also edits.
@@ -665,11 +688,11 @@ struct SyncCredentials {
             state = known; saveState(known, home.id)
         }
         noticeEdit(before)
-        if trigger == .localChange, !replaceShared, let state, state.base == before { return }
+        if trigger == .localChange, !replaceShared, let state, state.base == before { return false }
         syncStatus = "Syncing…"
         for _ in 0..<6 {
             try await (defaults as? EncryptedPreferences)?.flush()
-            var remote = try await home.fetch(replaceShared ? nil : state?.token, state?.base)
+            var remote = try await home.fetch(replaceShared ? nil : state?.token, state?.ancestor ?? state?.base)
             guard stillCurrent(), !shuttingDown else { throw SyncFailure.cancelled }
             if replaceShared { remote.content = .empty }
             // Settings can change while the shared copy downloads or while the
@@ -678,6 +701,7 @@ struct SyncCredentials {
             repeat {
                 stamp = edits
                 local = try await currentTree(home)
+                guard stillCurrent(), !shuttingDown else { throw SyncFailure.cancelled }
                 noticeEdit(local)
                 let reading = remote, mine = local, known = state
                 let activeID = snapshot().activeConfigurationID, editedAt = state?.editedAt ?? 0
@@ -687,7 +711,7 @@ struct SyncCredentials {
                 guard stillCurrent(), !shuttingDown else { throw SyncFailure.cancelled }
                 tries += 1
             } while stamp != edits && tries < 20
-            guard stamp == edits else { return } // Mid-drag: the pause after it starts another cycle.
+            guard stamp == edits else { return false } // Mid-drag: the pause after it starts another cycle.
             if let configuration = plan.apply {
                 remember(plan.kind == .combined ? "Before combining with \(plan.editedBy ?? "another Mac")" : "Before loading settings from \(plan.editedBy ?? "another Mac")")
                 if home.includesSecrets { storeSecrets(PortableSettings.secrets(plan.tree)) }
@@ -697,27 +721,31 @@ struct SyncCredentials {
                 local = try PortableSettings.tree(snapshot(), secrets: home.includesSecrets ? SyncSecrets.stored(defaults) : nil)
             }
             var next = SyncState(token: remote.token, base: local, remote: plan.tree, seen: local.digest, editedAt: state?.editedAt ?? 0)
+            if !home.includesSecrets, case .unchanged = remote.content { next.ancestor = plan.upload ? state?.ancestor ?? state?.base : state?.ancestor }
             if plan.upload {
                 // Until the write succeeds the shared copy is what was just read,
                 // so everything else still counts as unsent.
+                var editedAt = next.editedAt > 0 ? next.editedAt : Date().timeIntervalSince1970
                 if case .document(let document) = remote.content {
+                    // The result carries their edits too, so it is as new as the newest.
+                    editedAt = max(next.editedAt, document.editedAt)
                     let base = try PortableSettings.tree(PortableSettings.configuration(document.tree, activeID: nil),
                                                          secrets: home.includesSecrets ? PortableSettings.secrets(document.tree) : nil)
                     state = SyncState(token: remote.token, base: base, remote: document.tree, seen: local.digest, editedAt: next.editedAt)
                     saveState(state!, home.id)
+                    if !home.includesSecrets { next.ancestor = base }
                 }
-                let now = Date().timeIntervalSince1970
-                let document = SyncDocument(editedAt: next.editedAt > 0 ? next.editedAt : now, editedBy: deviceName, tree: plan.tree)
+                let document = SyncDocument(editedAt: editedAt, editedBy: deviceName, tree: plan.tree)
                 do { next.token = try await home.write(document, remote.token) }
                 catch SyncFailure.raced { continue }
-                guard !shuttingDown else { throw SyncFailure.cancelled }
+                guard stillCurrent(), !shuttingDown else { throw SyncFailure.cancelled }
                 lastSave = Date()
             }
             saveState(next, home.id)
             try await (defaults as? EncryptedPreferences)?.flush()
             blocked = nil; lastChecked = Date()
             describe(plan)
-            return
+            return true
         }
         throw SyncFailure.raced
     }
@@ -740,8 +768,7 @@ struct SyncCredentials {
     private func legacyState(_ home: SyncHome, local: SettingsTree) throws -> SyncState? {
         struct Legacy: Codable { var revision: Int64; var fingerprint: String; var localEditedAt: Double }
         guard home.includesSecrets, let account else { return nil }
-        let key = "sync.cloud.v2." + SyncFiles.digest(Data(cloudID(account).utf8))
-        guard let data = defaults.data(forKey: key), let old = try? JSONDecoder().decode(Legacy.self, from: data), !old.fingerprint.isEmpty else { return nil }
+        guard let data = defaults.data(forKey: legacyStateKey(account)), let old = try? JSONDecoder().decode(Legacy.self, from: data), !old.fingerprint.isEmpty else { return nil }
         let secrets = SyncSecrets.stored(defaults)
         let secretDigest = SyncFiles.digest(try JSONEncoder().encode(secrets.sorted { $0.key < $1.key }.map { [$0.key, $0.value] }))
         // Nothing unsent: the cloud copy can simply be loaded.

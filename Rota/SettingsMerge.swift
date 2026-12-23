@@ -215,7 +215,9 @@ struct SettingsMerge {
         guard let local else { return remoteUnchanged ? nil : remote }
         guard let remote else { return local }
         // Root → profiles → profile → settings → each setting is depth 4.
-        if !Self.atomic.contains(key), !(coarse && depth >= 4) {
+        // Shortcuts live under many names; a key code gives every one away.
+        let isShortcut = local["keyCode"] != nil || remote["keyCode"] != nil
+        if !Self.atomic.contains(key), !isShortcut, !(coarse && depth >= 4) {
             if case .object(let mine) = local, case .object(let theirs) = remote {
                 return .object(mergeFields(base, shared, mine, theirs, depth: depth, label: label))
             }

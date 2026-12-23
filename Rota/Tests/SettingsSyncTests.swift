@@ -14,6 +14,11 @@ final class FakeSyncServer: @unchecked Sendable {
     var offline = false
     /// Runs once while a request is in flight, as an edit made meanwhile would.
     var during: (@Sendable () async -> Void)?
+    /// The same, for the next write.
+    var duringWrite: (@Sendable () async -> Void)?
+    /// Fails settings requests with this status.
+    var refuse: Int?
+    var duringPassword: (() -> Void)?
 
     func handle(_ request: URLRequest) throws -> (Data, URLResponse) {
         lock.lock(); defer { lock.unlock() }
@@ -51,11 +56,13 @@ final class FakeSyncServer: @unchecked Sendable {
             passwordsSeen.append(body["newPassword"] as! String)
             guard users[email]!.password == body["currentPassword"] as! String else { return try fail(401, "wrong") }
             users[email]!.password = body["newPassword"] as! String
+            duringPassword?(); duringPassword = nil
             return try issue(email, users[email]!)
         case "/v1/logout":
             return try json(["ok": true])
         case "/v1/settings":
             guard session() != nil else { return try fail(401, "sign in") }
+            if let refuse { return try fail(refuse, "refused") }
             if request.httpMethod == "GET" {
                 if let match = request.value(forHTTPHeaderField: "If-None-Match"), match == "\"\(revision)\"" {
                     return (Data(), HTTPURLResponse(url: request.url!, statusCode: 304, httpVersion: nil, headerFields: nil)!)
@@ -77,7 +84,8 @@ final class FakeSyncServer: @unchecked Sendable {
     var current: AppConfiguration
     var applied = 0
     var saved: SyncAccount?
-    init(_ name: String, server: FakeSyncServer, start: AppConfiguration, folder: URL? = nil) {
+    init(_ name: String, server: FakeSyncServer, start: AppConfiguration, folder: URL? = nil,
+         conflicts: @escaping @Sendable (URL) -> [SettingsFile.ConflictCopy] = { _ in [] }) {
         let suite = "Rota.Sync\(name).\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suite)!
         for key in ["migration.rota.v1", "migration.rota.hudLauncher.v1"] { defaults.set(true, forKey: key) }
@@ -89,8 +97,9 @@ final class FakeSyncServer: @unchecked Sendable {
             transport: { request in
                 precondition(request.url?.host == "sync.test")
                 if let during = server.during { server.during = nil; await during() }
+                if request.httpMethod == "PUT", let hook = server.duringWrite { server.duringWrite = nil; await hook() }
                 return try server.handle(request)
-            }, snapshot: { mac!.current }, apply: { mac!.current = $0; mac!.applied += 1 }, localFolder: folder, deviceName: name)
+            }, snapshot: { mac!.current }, apply: { mac!.current = $0; mac!.applied += 1 }, localFolder: folder, conflicts: conflicts, deviceName: name)
         mac = self
     }
     func signIn(create: Bool = false, password: String = "a long fixture password") async {
@@ -266,6 +275,105 @@ final class FakeSyncServer: @unchecked Sendable {
         check(e.sync.blocked != nil, "a broken file pauses sync"); check(try String(contentsOf: e.sync.localFile, encoding: .utf8) == "profiles: [")
         await e.sync.replaceSharedCopy(); await f.pass(); check(f.speed == 44)
         for mac in [a, b, c, d, e, f] { await mac.sync.prepareToQuit() }
-        print("Settings sync passed: combined edits, profile switches, offline, mid-sync edits, login renewal, unreadable copies, undo, password change, upgrade, three-Mac convergence, shared file.")
+        try await interruptions(base)
+        try await conflictCopies(base)
+        print("Settings sync passed: combined edits, profile switches, offline, mid-sync edits, login renewal, unreadable copies, undo, password change, upgrade, three-Mac convergence, shared file, interruptions, conflict copies.")
+    }
+
+    /// Things that happen halfway through a sync, or stop one from finishing.
+    @MainActor static func interruptions(_ base: AppConfiguration) async throws {
+        let server = FakeSyncServer()
+        let a = TestMac("A", server: server, start: base), b = TestMac("B", server: server, start: base), c = TestMac("C", server: server, start: base)
+        await a.signIn(create: true); await b.signIn(); await c.signIn()
+        func pause() async throws { try await Task.sleep(nanoseconds: 20_000_000) }
+
+        // Combined settings are as new as the newest edit in them, so an older
+        // edit that arrives last does not win.
+        server.offline = true
+        a.edit { $0.normal.cursorSpeed = 0.31 }; await a.pass(.localChange); try await pause()
+        c.edit { $0.normal.scrollMultiplier = 0.32 }; await c.pass(.localChange); try await pause()
+        server.offline = false
+        b.edit { $0.normal.scrollMultiplier = 0.77 }; await b.pass(.localChange)
+        await a.pass(); await c.pass(); await a.pass(); await b.pass()
+        for mac in [a, b, c] { check(mac.speed == 31 && mac.scroll == 77, "\(mac.speed) \(mac.scroll)") }
+
+        // A failure stays on screen until a sync succeeds: other changes are not news.
+        server.refuse = 503; let checkedAt = a.sync.lastChecked
+        await a.sync.syncNowPressed()
+        check(a.sync.error != nil && a.sync.lastChecked == checkedAt, "a failed check is not a check")
+        await a.pass(.localChange); check(a.sync.error != nil, "switching apps hid the error")
+        server.refuse = nil; await a.pass(); check(a.sync.error == nil)
+
+        // Signing out while a save is on its way forgets everything. Signing in
+        // again must not look like the API keys were deleted here.
+        a.sync.setSecret("OPENROUTER_API_KEY", value: "sk-keep"); await a.pass(.localChange); await b.pass()
+        a.edit { $0.normal.cursorSpeed = 0.41 }
+        server.duringWrite = { @MainActor in await a.sync.signOut() }
+        await a.pass(.localChange); check(a.sync.account == nil)
+        await a.signIn(); await b.pass()
+        for mac in [a, b] { check(SyncSecrets.stored(mac.defaults)["OPENROUTER_API_KEY"] == "sk-keep", "sign-out deleted the keys") }
+
+        // State from the previous sync format is spent after one sync.
+        let legacy = "sync.cloud.v2." + SyncFiles.digest(Data(("https://sync.test/" + a.sync.account!.userID).utf8))
+        a.defaults.set(Data(#"{"revision":1,"fingerprint":"previous","localEditedAt":0}"#.utf8), forKey: legacy)
+        await a.pass(); await a.sync.signOut()
+        b.edit { $0.normal.cursorSpeed = 0.51 }; await b.pass(.localChange)
+        await a.signIn(); await b.pass()
+        check(a.speed == 51 && b.speed == 51, "old state turned stale settings into edits: \(a.speed) \(b.speed)")
+
+        // The cloud copy is sealed again after a password change even if the first try fails.
+        server.duringWrite = { server.refuse = 503 }
+        a.edit { $0.normal.cursorSpeed = 0.52 }; await a.pass(.localChange); server.refuse = nil; await a.pass()
+        let revision = server.revision
+        server.duringPassword = { server.refuse = 503 }
+        await a.sync.changePassword(current: "a long fixture password", new: "another fixture password")
+        check(a.sync.error != nil && server.revision == revision)
+        server.refuse = nil; await a.pass()
+        check(server.revision == revision + 1, "left sealed with the old password")
+        await b.pass(); await b.sync.authenticate(email: "pair@example.com", password: "another fixture password", create: false)
+        check(b.sync.blocked == nil && b.sync.error == nil && b.tree == a.tree, b.sync.blocked ?? b.sync.error ?? "")
+
+        // Choosing another home in the middle of a sync starts there right away.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rota-sync-switch-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let d = TestMac("D", server: server, start: base, folder: root)
+        await d.signIn(password: "another fixture password")
+        server.during = { @MainActor in d.sync.choose(.local); try? await Task.sleep(nanoseconds: 50_000_000) }
+        await d.pass()
+        check(FileManager.default.fileExists(atPath: d.sync.localFile.path), "the new home waited for the next poll")
+        for mac in [a, b, c, d] { await mac.sync.prepareToQuit() }
+    }
+
+    /// Two Macs edited offline; iCloud kept one version and set the other aside.
+    @MainActor static func conflictCopies(_ base: AppConfiguration) async throws {
+        let server = FakeSyncServer(), fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("rota-sync-conflict-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        let folders = ["g", "h"].map { root.appendingPathComponent($0) }
+        for folder in folders { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let conflicts: @Sendable (URL) -> [SettingsFile.ConflictCopy] = { file in
+            let copy = file.deletingLastPathComponent().appendingPathComponent("aside")
+            guard fm.fileExists(atPath: copy.path) else { return [] }
+            return [.init(url: copy, modified: Date()) { try? fm.removeItem(at: copy) }]
+        }
+        let g = TestMac("G", server: server, start: base, folder: folders[0], conflicts: conflicts)
+        let h = TestMac("H", server: server, start: base, folder: folders[1], conflicts: conflicts)
+        g.sync.start(); g.sync.choose(.local); await g.sync.syncNowPressed()
+        try fm.copyItem(at: g.sync.localFile, to: h.sync.localFile)
+        h.sync.start(); h.sync.choose(.local); await h.sync.syncNowPressed()
+        g.edit { $0.normal.cursorSpeed = 0.61 }; await g.pass(.localChange)
+        h.edit { $0.normal.scrollMultiplier = 0.62 }; await h.pass(.localChange)
+        // The same outcome arrives on both: G's version is current, H's is aside.
+        let kept = try Data(contentsOf: g.sync.localFile), aside = try Data(contentsOf: h.sync.localFile)
+        for folder in folders {
+            try kept.write(to: folder.appendingPathComponent("settings.yaml")); try aside.write(to: folder.appendingPathComponent("aside"))
+        }
+        for mac in [g, h] {
+            await mac.pass(.fileChange)
+            check(mac.sync.error == nil && mac.speed == 61 && mac.scroll == 62, "\(mac.speed) \(mac.scroll) \(mac.sync.error ?? "")")
+            check(!fm.fileExists(atPath: mac.sync.localFolder.appendingPathComponent("aside").path))
+        }
+        check(try Data(contentsOf: g.sync.localFile) == Data(contentsOf: h.sync.localFile))
+        for mac in [g, h] { await mac.sync.prepareToQuit() }
     }
 }

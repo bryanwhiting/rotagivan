@@ -1,3 +1,4 @@
+import AppKit
 import Carbon
 import Foundation
 
@@ -89,7 +90,16 @@ struct ProfileActivationTests {
         func holds(_ code: UInt32) -> Bool { live.contains { $0.keyCode == code } }
         var macros = (0..<20).map { named("Macro \($0)", UInt16(0 + $0)) }
         keys.configureNamedHotkeys(macros)
+        // The app installs once per launch, so a failure must recover by itself.
+        let installHandler = keys.installHandler
+        var attempts = 0
+        keys.installHandler = { _, _, _ in attempts += 1; return -9999 }
         keys.install()
+        precondition(live.isEmpty && settings.error?.contains("cannot receive hotkeys") == true)
+        keys.installHandler = { attempts += 1; return installHandler($0, $1, &$2) }
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        precondition(attempts == 2, "Retried once on activation, then left installed; got \(attempts)")
         precondition(holds(101), "One duplicated layer key must not disable the others")
         precondition(settings.error?.contains("same shortcut as another layer") == true)
         settings.additional = [101: ProfileShortcut(keyCode: 101, modifiers: 256, enabled: true)]

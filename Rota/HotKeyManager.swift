@@ -193,6 +193,12 @@ final class HotKeyManager {
         return (result, ref)
     }
     var unregisterKey: (EventHotKeyRef) -> Void = { UnregisterEventHotKey($0) }
+    var installHandler: (EventHandlerUPP, UnsafeMutableRawPointer, inout EventHandlerRef?) -> OSStatus = { callback, context, handler in
+        let types = [kEventHotKeyPressed, kEventHotKeyReleased].map {
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32($0))
+        }
+        return InstallEventHandler(GetApplicationEventTarget(), callback, types.count, types, context, &handler)
+    }
     private typealias Wanted = (key: Registration, failure: String)
     private var layerRefs: [Registration: EventHotKeyRef] = [:]
     private var actionRefs: [Registration: EventHotKeyRef] = [:]
@@ -292,6 +298,7 @@ final class HotKeyManager {
         if handler != nil { registerActions() }
     }
     private var handler: EventHandlerRef?
+    private var installRetry: AnyCancellable?
     private var pressed = Set<UInt32>()
     private var observation: AnyCancellable?
     private var actionObservation: AnyCancellable?
@@ -339,10 +346,6 @@ final class HotKeyManager {
 
     func install() {
         guard handler == nil else { return }
-        var eventTypes = [
-            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
-            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))
-        ]
         let callback: EventHandlerUPP = { _, event, context in
             guard let event, let context else { return noErr }
             var id = EventHotKeyID()
@@ -369,14 +372,17 @@ final class HotKeyManager {
             }
             return noErr
         }
-        let installed = InstallEventHandler(GetApplicationEventTarget(), callback, eventTypes.count, &eventTypes, Unmanaged.passUnretained(self).toOpaque(), &handler)
+        let installed = installHandler(callback, Unmanaged.passUnretained(self).toOpaque(), &handler)
         guard installed == noErr, handler != nil else {
-            // Without the handler every hotkey is dead. Leave it uninstalled so
-            // the next Settings open tries again.
+            // Without the handler every hotkey is dead. The app installs once
+            // per launch, so try again whenever Rota is next activated.
             handler = nil
+            installRetry = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+                .sink { [weak self] _ in self?.install() }
             report(["Rota cannot receive hotkeys (error \(installed)). Quit and reopen Rota."])
             return
         }
+        installRetry = nil
 
         NotificationCenter.default.publisher(for: .configurationProfileChanged).sink { [weak self] notification in
             guard let self, let id = notification.object as? UInt32 else { return }

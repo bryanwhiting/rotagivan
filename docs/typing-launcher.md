@@ -6,7 +6,7 @@ The existing background application index supplies native apps, installed Chrome
 
 ## Chrome history (opt-in)
 
-**General → Launcher → "Search Chrome history in the launcher"** (default off; stored as `settings.searchChromeHistory` and synced with the rest of the configuration, the history itself is never synced). This toggle is the only entry point.
+**General → Launcher → "Search Chrome history"** (default off; stored as `settings.searchChromeHistory` and synced with the rest of the configuration, the history itself is never synced). This toggle is the only entry point.
 
 When it is on, `ChromeHistoryIndex` (`Rota/ChromeHistory.swift`, an actor) keeps the 3,000 most recently visited pages across every Chrome profile directory that has a `History` file (`~/Library/Application Support/Google/Chrome/Default`, `Profile N`). Chrome locks that SQLite file while it runs, so each refresh copies it (and its journal or WAL) to a private `0700` temporary directory, opens only that copy (read-write, so SQLite can roll back a journal caught mid-transaction; Chrome's own files are never opened), reads `url, title, last_visit_time, visit_count` from `urls` (hidden and non-http(s) rows excluded, newest first), and deletes the copy. Rows are deduplicated by site prefix (`ChromeBookmarkTabs.sitePrefix`: scheme, host and path, no query or fragment), keeping the newest title and summing visit counts, then bounded to 3,000.
 

@@ -162,7 +162,7 @@ import SwiftUI
         precondition(titles("launch").first == "Launch at login" && titles("STARTUP") == ["Launch at login"],
             "Titles and keywords match without case")
         precondition(titles("scroll invert") == ["Invert scrolling"], "Every word must match, in any order")
-        precondition(titles("mcp").first == "Agents (MCP)" && titles("yaml") == ["Export or import settings"])
+        precondition(titles("mcp").first == "Agents (MCP)" && titles("yaml") == ["Load or save settings"])
         precondition(titles("share tap").first == "Share tap and swipe actions across devices")
         precondition(Set(SettingsDestination.all.map(\.id)).count == SettingsDestination.all.count, "Result ids must be unique")
         let source = try String(contentsOfFile: "Rota/ContentView.swift", encoding: .utf8)

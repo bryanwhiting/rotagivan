@@ -201,7 +201,7 @@ struct RealtimeTranscriptAccumulator {
                     guard let self, token == self.generation else { return }
                     self.receive(event)
                 }
-            } catch { if token == generation { fail("OpenAI voice setup failed. Check your OpenAI key in General → Account & Sync, microphone access, and connection; retry explicitly.") } }
+            } catch { if token == generation { fail("OpenAI voice setup failed. Check your OpenAI key in Settings → Sync & backup, microphone access, and connection; retry explicitly.") } }
         }
     }
     private func releaseLease() {

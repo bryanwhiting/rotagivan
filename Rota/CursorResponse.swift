@@ -19,6 +19,15 @@ enum CursorSpeedScale {
     }
 }
 
+/// One plain choice in a tuning card. A preset is the current one when applying
+/// it would change nothing, so there is no saved preset name to go stale.
+struct TuningPreset<Value: Equatable> {
+    let name: String
+    let help: String
+    let apply: (Value) -> Value
+    func matches(_ value: Value) -> Bool { apply(value) == value }
+}
+
 struct CursorSample: Equatable {
     var profileID: UInt32 = 0
     var speed = 0.0
@@ -83,6 +92,31 @@ struct CursorResponse: Codable, Equatable {
         curve.fineRelease = 0
         curve.fastRelease = 0
         return curve
+    }
+
+    /// Presets set how speed responds. Smoothing and falloff keep their tuning.
+    static let presets: [TuningPreset<Self>] = [
+        preset("Precise", "Slow and steady for small targets.", fine: 0.10, fast: 0.95, center: 2_200, width: 0.9),
+        preset("Medium", "Fine control when slow, quick when fast.", fine: 0.18, fast: 1.15, center: 1_500, width: 0.75),
+        preset("Fast", "Crosses large screens with less movement.", fine: 0.18, fast: 1.8, center: 1_100, width: 0.75),
+        TuningPreset(name: "Linear", help: "The same speed however fast you move.") { current in
+            // Any constant speed is already linear, whatever its value.
+            guard current.fineGain != current.fastGain || current.fineGain == 0 else { return current }
+            var curve = current
+            curve.fineGain = MotionProfile.normal.cursorSpeed
+            curve.fastGain = curve.fineGain
+            return curve
+        },
+    ]
+
+    private static func preset(_ name: String, _ help: String, fine: Double, fast: Double,
+                               center: Double, width: Double) -> TuningPreset<Self> {
+        TuningPreset(name: name, help: help) { current in
+            var curve = current
+            curve.fineGain = fine; curve.fastGain = fast
+            curve.transitionCenter = center; curve.transitionWidth = width
+            return curve
+        }
     }
 
     private enum CodingKeys: String, CodingKey {

@@ -5,36 +5,34 @@ struct TapCalibrationSettingsView: View {
     @ObservedObject var hid: NavigatorHIDManager
     @Binding var device: GestureDevice
 
-    private var reference: ProfileGestures { store.gestures(for: store.defaultProfileID, device: device) }
+    @State private var beforeReset: TapCalibrationSettings?
+    private var timings: TapCalibrationSettings { store.tapCalibration(for: device) }
 
     var body: some View {
-        RotaCard("Shared timing practice", systemImage: "stopwatch") {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Practice with one finger. Double- and triple-tap rhythm applies to one- and two-finger taps across every layer in \(store.activeConfigurationName). Swipe practice tunes one-finger families; tune two-finger swipe families below.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    calibrate("Double tap…", mode: .doubleTap)
-                    calibrate("Triple tap…", mode: .tripleTap)
-                    calibrate("Tap + swipe…", mode: .singleTapSwipe)
-                    calibrate("Double tap + swipe…", mode: .doubleTapSwipe)
+        RotaCard("Learn my timing", systemImage: "stopwatch",
+                 subtitle: hid.canCalibrate(device: device)
+                    ? "Pick a gesture and do it \(GestureCalibrationRecorder.requiredSampleCount) times. Works for every layer in \(store.activeConfigurationName)."
+                    : "Connect and enable the \(device.title) to practice. You can still set timing under Advanced.",
+                 accessory: {
+            HStack(spacing: RotaTokens.Space.xs) {
+                if let beforeReset, timings == TapCalibrationSettings() {
+                    Button("Undo") { store.updateTapCalibration(beforeReset, for: device); self.beforeReset = nil }
+                        .accessibilityLabel("Undo timing reset")
                 }
-                Text(hid.canCalibrate(device: device)
-                     ? "Complete 10 tries, then Apply to save the median across current and future layers."
-                     : "Enable and connect the selected trackpad to capture 10 tries. You can still adjust timing below.")
-                    .font(.caption).foregroundStyle(.secondary)
-                RotaDisclosureSection("Timing adjustments (milliseconds)") {
-                    VStack(spacing: 10) {
-                        timing("Double-tap delay", key: \.doubleTapInterval, fallback: reference.gestures.resolvedDoubleTapInterval, range: 50...600)
-                        timing("Triple tap · first gap", key: \.tripleTapFirstInterval, fallback: reference.gestures.resolvedTripleTapFirstInterval, range: 50...600)
-                        timing("Triple tap · second gap", key: \.tripleTapSecondInterval, fallback: reference.gestures.resolvedTripleTapSecondInterval, range: 50...600)
-                        Divider()
-                        timing("Tap + swipe · window", key: \.singleSwipeWindow, fallback: (reference.singleTapSwipe ?? .singleTapDefaults).resolvedWindow, range: 100...800)
-                        timing("Tap + swipe · duration", key: \.singleSwipeDuration, fallback: (reference.singleTapSwipe ?? .singleTapDefaults).resolvedFastDuration, range: 60...300)
-                        timing("Double tap + swipe · window", key: \.doubleSwipeWindow, fallback: (reference.doubleTapSwipe ?? DoubleTapSwipeSettings()).resolvedWindow, range: 100...800)
-                        Text("These learned timings cover double taps, triple taps, tap + swipe, and double tap + swipe. Two-finger swipe-family distance and timing remain independently adjustable below.")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }.padding(.top, 10)
+                Button("Reset") {
+                    beforeReset = timings
+                    store.updateTapCalibration(TapCalibrationSettings(), for: device)
                 }
+                .disabled(timings == TapCalibrationSettings())
+                .help("Forget learned timing for the \(device.title)").accessibilityLabel("Reset learned timing")
+            }
+            .buttonStyle(.rotaGhost).controlSize(.small)
+        }) {
+            HStack {
+                calibrate("Double tap…", mode: .doubleTap)
+                calibrate("Triple tap…", mode: .tripleTap)
+                calibrate("Tap + swipe…", mode: .singleTapSwipe)
+                calibrate("Double tap + swipe…", mode: .doubleTapSwipe)
             }
         }
     }
@@ -42,6 +40,25 @@ struct TapCalibrationSettingsView: View {
     private func calibrate(_ title: String, mode: GestureCalibrationMode) -> some View {
         Button(title) { hid.beginCalibration(profileID: store.defaultProfileID, mode: mode, device: device) }
             .disabled(!hid.canCalibrate(device: device))
+    }
+}
+
+/// Manual millisecond control over everything practice can learn.
+struct TapTimingAdjustments: View {
+    @ObservedObject var store: SettingsStore
+    let device: GestureDevice
+
+    private var reference: ProfileGestures { store.gestures(for: store.defaultProfileID, device: device) }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            timing("Double-tap delay", key: \.doubleTapInterval, fallback: reference.gestures.resolvedDoubleTapInterval, range: 50...600)
+            timing("Triple tap · first gap", key: \.tripleTapFirstInterval, fallback: reference.gestures.resolvedTripleTapFirstInterval, range: 50...600)
+            timing("Triple tap · second gap", key: \.tripleTapSecondInterval, fallback: reference.gestures.resolvedTripleTapSecondInterval, range: 50...600)
+            timing("Tap + swipe · window", key: \.singleSwipeWindow, fallback: (reference.singleTapSwipe ?? .singleTapDefaults).resolvedWindow, range: 100...800)
+            timing("Tap + swipe · duration", key: \.singleSwipeDuration, fallback: (reference.singleTapSwipe ?? .singleTapDefaults).resolvedFastDuration, range: 60...300)
+            timing("Double tap + swipe · window", key: \.doubleSwipeWindow, fallback: (reference.doubleTapSwipe ?? DoubleTapSwipeSettings()).resolvedWindow, range: 100...800)
+        }
     }
 
     private func timing(_ title: String, key: WritableKeyPath<TapCalibrationSettings, Double?>,
@@ -56,7 +73,8 @@ struct TapCalibrationSettingsView: View {
         })
         return HStack {
             Text(title).frame(width: 205, alignment: .leading)
-            Slider(value: milliseconds, in: range, step: 1).accessibilityLabel(title)
+            // No step: macOS draws a tick for each one, and hundreds take seconds to lay out.
+            Slider(value: milliseconds, in: range).accessibilityLabel(title)
             TextField("ms", value: milliseconds, format: .number.precision(.fractionLength(0)))
                 .textFieldStyle(.roundedBorder).frame(width: 60).accessibilityLabel("\(title) in milliseconds")
             Text("ms").foregroundStyle(.secondary)
@@ -75,6 +93,7 @@ final class GestureCalibrationSession: ObservableObject, Identifiable {
     @Published private(set) var sampleCount: Int
     @Published private(set) var instruction: String
     @Published private(set) var isComplete: Bool
+    @Published private(set) var rejection: GestureCalibrationRejection?
     @Published private(set) var cancellationReason: String?
 
     var samples: [GestureCalibrationSample] { recorder.samples }
@@ -82,7 +101,7 @@ final class GestureCalibrationSession: ObservableObject, Identifiable {
     var medianSwipeWindow: Double? { recorder.medianSwipeWindow }
     var medianSwipeDuration: Double? { recorder.medianSwipeDuration }
     var medianSecondTapInterval: Double? { recorder.medianSecondTapInterval }
-    var combinedTripleInterval: Double? { recorder.combinedTripleInterval }
+    func timings(updating saved: TapCalibrationSettings) -> TapCalibrationSettings? { recorder.timings(updating: saved) }
 
     private var recorder: GestureCalibrationRecorder
 
@@ -125,6 +144,7 @@ final class GestureCalibrationSession: ObservableObject, Identifiable {
         let nextSampleCount = recorder.samples.count
         if sampleCount != nextSampleCount { sampleCount = nextSampleCount }
         if instruction != recorder.instruction { instruction = recorder.instruction }
+        if rejection != recorder.rejection { rejection = recorder.rejection }
         if isComplete != recorder.isComplete { isComplete = recorder.isComplete }
     }
 }
@@ -134,7 +154,7 @@ struct GestureCalibrationView: View {
     let onApply: () -> Void
     let onCancel: () -> Void
 
-    private let requiredSampleCount = 10
+    private let requiredSampleCount = GestureCalibrationRecorder.requiredSampleCount
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -151,7 +171,7 @@ struct GestureCalibrationView: View {
             footer
         }
         .padding(24)
-        .frame(width: 520, height: session.mode == .tripleTap ? 650 : session.mode != .doubleTap ? 590 : 540)
+        .frame(width: 520, height: 540)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
@@ -196,10 +216,15 @@ struct GestureCalibrationView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Use one finger on the \(session.device.title). Invalid or incomplete attempts are ignored and do not count.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            // Always present, so a rejected try never shifts the layout.
+            Label(session.rejection.map { "Not counted. \($0.message)" } ?? "Use one finger on the \(session.device.title).",
+                  systemImage: session.rejection == nil ? "hand.point.up.left" : "exclamationmark.triangle.fill")
+                .font(.caption.weight(session.rejection == nil ? .regular : .semibold))
+                .foregroundStyle(session.rejection == nil ? Color.secondary : Color.orange)
                 .fixedSize(horizontal: false, vertical: true)
+                .onChange(of: session.rejection) { _, rejection in
+                    if let rejection { AccessibilityNotification.Announcement("Not counted. \(rejection.message)").post() }
+                }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -209,7 +234,7 @@ struct GestureCalibrationView: View {
     private var progress: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(session.isComplete ? "Capture complete" : "Valid attempts")
+                Text(session.isComplete ? "All tries counted" : "Tries counted")
                     .font(.system(size: 12, weight: .semibold))
                 Spacer()
                 Text("\(min(session.sampleCount, requiredSampleCount)) / \(requiredSampleCount)")
@@ -219,14 +244,14 @@ struct GestureCalibrationView: View {
             ProgressView(value: Double(min(session.sampleCount, requiredSampleCount)), total: Double(requiredSampleCount))
                 .tint(session.isComplete ? .green : .teal)
                 .accessibilityLabel("Calibration progress")
-                .accessibilityValue("\(min(session.sampleCount, requiredSampleCount)) of \(requiredSampleCount) valid attempts")
+                .accessibilityValue("\(min(session.sampleCount, requiredSampleCount)) of \(requiredSampleCount) tries")
         }
     }
 
     private var timings: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text("Attempt").frame(width: 58, alignment: .leading)
+                Text("Try").frame(width: 58, alignment: .leading)
                 Text(session.mode == .singleTapSwipe ? "Swipe duration" : session.mode == .tripleTap ? "Tap 1 → 2" : "Tap interval").frame(maxWidth: .infinity, alignment: .trailing)
                 if session.mode != .doubleTap {
                     Text(session.mode == .tripleTap ? "Tap 2 → 3" : "Swipe window").frame(maxWidth: .infinity, alignment: .trailing)
@@ -253,7 +278,7 @@ struct GestureCalibrationView: View {
                     }
                 }
             }
-            .frame(height: session.mode != .doubleTap ? 152 : 130)
+            .frame(height: 132)
             .padding(.horizontal, 10)
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.1)))
@@ -265,32 +290,24 @@ struct GestureCalibrationView: View {
         if let reason = session.cancellationReason {
             VStack(alignment: .leading, spacing: 5) {
                 Label(reason, systemImage: "exclamationmark.circle")
-                Text("Pointer control has been restored. Cancel to close this calibration.")
+                Text("The trackpad works normally again. Cancel to close.")
             }
             .font(.caption)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
-        } else if session.isComplete, let tapMedian = session.medianDoubleTapInterval {
+        } else if let learned = session.timings(updating: TapCalibrationSettings()) {
             VStack(alignment: .leading, spacing: 5) {
-                Text("Median result").font(.system(size: 12, weight: .semibold))
-                if session.mode == .tripleTap, let second = session.medianSecondTapInterval {
-                    resultLine(label: "Tap 1 → 2", rawSeconds: tapMedian, range: 0.05...0.6)
-                    resultLine(label: "Tap 2 → 3", rawSeconds: second, range: 0.05...0.6)
-                    Text("Combined rhythm: \(milliseconds(session.combinedTripleInterval ?? 0)). Intervals are measured lift-to-lift, including the next tap's contact time.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                } else if session.mode == .singleTapSwipe, let duration = session.medianSwipeDuration {
-                    resultLine(label: "Quick-swipe duration", rawSeconds: duration, range: 0.06...0.3)
+                Text("Your new limits").font(.system(size: 12, weight: .semibold))
+                if session.mode == .tripleTap {
+                    resultLine("Tap 1 → 2", typical: session.medianDoubleTapInterval, limit: learned.tripleTapFirstInterval)
+                    resultLine("Tap 2 → 3", typical: session.medianSecondTapInterval, limit: learned.tripleTapSecondInterval)
                 } else {
-                    resultLine(label: "Double-tap interval", rawSeconds: tapMedian, range: 0.05...0.6)
+                    resultLine("Between taps", typical: session.medianDoubleTapInterval, limit: learned.doubleTapInterval)
+                    resultLine("Swipe time", typical: session.medianSwipeDuration, limit: learned.singleSwipeDuration)
+                    resultLine("Pause before swipe", typical: session.medianSwipeWindow,
+                               limit: learned.singleSwipeWindow ?? learned.doubleSwipeWindow)
                 }
-                if let swipeMedian = session.medianSwipeWindow {
-                    resultLine(label: "Swipe window", rawSeconds: swipeMedian, range: 0.1...0.8)
-                }
-                Text("Pointer control has been restored. Apply saves these timings across all layers in this profile for this device. Assigned actions stay unchanged.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("The median is shown exactly. If slower attempts were missed, choose a larger delay after applying.")
+                Text("Limits leave room for your slower tries. Apply saves them for every layer; actions stay the same.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -327,33 +344,26 @@ struct GestureCalibrationView: View {
 
     private var gestureDescription: String {
         switch session.mode {
-        case .doubleTap:
-            return "Lift your finger, then make two distinct taps at your natural pace. Lift again before the next attempt."
-        case .tripleTap:
-            return "Tap three times naturally, then pause. Repeat 10 times. We learn each tap-to-tap interval separately and combine them into your triple-tap rhythm."
-        case .doubleTapSwipe:
-            return "Lift your finger, make two distinct taps, then place a third contact and swipe horizontally, vertically, or diagonally before lifting."
-        case .singleTapSwipe:
-            return "Tap once and lift. Immediately touch again, swipe in any of eight directions, and lift within 300 ms. Do not pause or hold. Repeat 10 times, pausing between attempts."
+        case .doubleTap: return "Tap twice at your natural pace, then pause."
+        case .tripleTap: return "Tap three times at your natural pace, then pause."
+        case .doubleTapSwipe: return "Tap twice, then touch and swipe in any direction. Lift and pause."
+        case .singleTapSwipe: return "Tap once, then quickly swipe in any direction. Lift and pause."
         }
     }
 
     @ViewBuilder
-    private func resultLine(label: String, rawSeconds: Double, range: ClosedRange<Double>) -> some View {
-        let rawMilliseconds = rawSeconds * 1_000
-        let appliedMilliseconds = min(range.upperBound * 1_000, max(range.lowerBound * 1_000, rawMilliseconds.rounded()))
-        HStack {
-            Text(label).foregroundStyle(.secondary)
-            Spacer()
-            Text("\(rawMilliseconds.formatted(.number.precision(.fractionLength(1)))) ms median")
-                .monospacedDigit()
-            if abs(appliedMilliseconds - rawMilliseconds) >= 0.05 {
-                Text("→ \(Int(appliedMilliseconds)) ms applied")
-                    .monospacedDigit()
-                    .foregroundStyle(.orange)
+    private func resultLine(_ label: String, typical: Double?, limit: Double?) -> some View {
+        if let typical, let limit {
+            HStack {
+                Text(label).foregroundStyle(.secondary)
+                Spacer()
+                Text("Usually \(milliseconds(typical))").foregroundStyle(.secondary)
+                Text("Limit \(milliseconds(limit))").fontWeight(.semibold)
             }
+            .monospacedDigit()
+            .font(.system(size: 12))
+            .accessibilityElement(children: .combine)
         }
-        .font(.system(size: 12))
     }
 
     private func milliseconds(_ seconds: Double) -> String {
@@ -361,12 +371,8 @@ struct GestureCalibrationView: View {
     }
 
     private var footerGuidance: String {
-        if session.cancellationReason != nil {
-            return "Press Tab to move focus or Escape to cancel."
-        }
-        if session.isComplete {
-            return "Press Tab to move focus, Return to apply, or Escape to cancel."
-        }
-        return "Pointer and gesture output are suppressed while capturing. Press Escape to cancel."
+        if session.cancellationReason != nil { return "Press Escape to close." }
+        if session.isComplete { return "Press Return to apply or Escape to cancel." }
+        return "The pointer is paused while you practice. Press Escape to stop."
     }
 }

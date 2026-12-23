@@ -124,7 +124,7 @@ private final class CalibrationPoster: GestureEventPosting {
             from: .apple(deviceID), at: start + time)
     }
 
-    func trials(_ mode: GestureCalibrationMode, intervals: [Double] = (0..<10).map { 0.10 + Double($0) * 0.01 }) {
+    func trials(_ mode: GestureCalibrationMode, intervals: [Double] = (0..<5).map { 0.10 + Double($0) * 0.01 }) {
         for (index, interval) in intervals.enumerated() {
             let t = 1.0 + Double(index) * 3
             send(t, x: 500); send(t + 0.03)
@@ -217,7 +217,7 @@ private final class CalibrationPoster: GestureEventPosting {
             f.hid.startCalibrationSession(session, at: f.start, device: .apple)
             f.trials(.doubleTap)
             precondition(session.samples.isEmpty, "Navigator touches cannot calibrate the selected Apple device")
-            for index in 0..<10 {
+            for index in 0..<5 {
                 let t = 1.0 + Double(index) * 3
                 f.sendApple(t, x: 500); f.sendApple(t + 0.03)
                 f.sendApple(t + 0.18, x: 500); f.sendApple(t + 0.21)
@@ -225,12 +225,12 @@ private final class CalibrationPoster: GestureEventPosting {
             precondition(session.isComplete)
             f.hid.applyCalibration()
             precondition(f.store.gestures(for: 1, device: .navigator) == original, "Apple calibration must not modify shared Navigator settings")
-            precondition(abs(f.store.gestures(for: 1, device: .apple).gestures.resolvedDoubleTapInterval - 0.18) < 0.0001)
+            precondition(abs(f.store.gestures(for: 1, device: .apple).gestures.resolvedDoubleTapInterval - 0.234) < 0.0001)
             f.store.settings.customTapProfiles = [2]
             f.store.updateAppleGestures(original, for: 2)
-            precondition(f.store.gestures(for: 2, device: .apple).gestures.doubleTapInterval == 0.18)
+            precondition(f.store.gestures(for: 2, device: .apple).gestures.doubleTapInterval == 0.234)
             f.store.settings.devices?.shareTapActions = true
-            precondition(f.store.gestures(for: 2, device: .apple).gestures.doubleTapInterval == 0.18,
+            precondition(f.store.gestures(for: 2, device: .apple).gestures.doubleTapInterval == 0.234,
                          "Sharing actions must not discard the device's shared calibration")
         }
         print("Device profiles passed: per-device dispatch, disabled drivers, and isolated Apple calibration.")
@@ -397,14 +397,14 @@ private final class CalibrationPoster: GestureEventPosting {
         check { f in
             f.send(0.1, x: 500) // Resting Navigator finger must not block Apple capture.
             let session = f.begin(device: .apple)
-            for index in 0..<10 {
+            for index in 0..<5 {
                 let t = 1.0 + Double(index) * 3
                 f.sendApple(t, x: 500); f.sendApple(t + 0.03)
                 // Navigator touches must never count as the second Apple tap.
                 f.send(t + 0.05, x: 500); f.send(t + 0.07)
                 f.sendApple(t + 0.18, x: 500); f.sendApple(t + 0.21)
             }
-            precondition(session.isComplete && session.sampleCount == 10)
+            precondition(session.isComplete && session.sampleCount == 5)
             precondition(abs((session.medianDoubleTapInterval ?? 0) - 0.18) < 0.0001)
             precondition(f.applePoster.actions == 0 && f.poster.actions == 0)
         }
@@ -480,7 +480,7 @@ private final class CalibrationPoster: GestureEventPosting {
             let session = f.begin(.tripleTap)
             f.hid.explorerHold(true)
             precondition(!f.explorer.isVisible, "Hotkey cannot interrupt calibration")
-            for index in 0..<10 {
+            for index in 0..<5 {
                 let t = 1.0 + Double(index) * 3
                 let first = 0.10 + Double(index) * 0.01
                 let second = 0.20 + Double(index) * 0.01
@@ -493,10 +493,10 @@ private final class CalibrationPoster: GestureEventPosting {
             precondition(f.store.gestures(for: 1, device: .navigator) == before, "Calibration must not save before Apply")
             f.hid.applyCalibration()
             let applied = f.store.gestures(for: 1, device: .navigator)
-            precondition(applied.gestures.tripleTapFirstInterval == 0.145)
-            precondition(applied.gestures.tripleTapSecondInterval == 0.245)
+            precondition(applied.gestures.tripleTapFirstInterval == 0.164)
+            precondition(applied.gestures.tripleTapSecondInterval == 0.286)
             precondition(applied.gestures.doubleTapInterval == before.gestures.doubleTapInterval)
-            precondition(f.store.gestures(for: 2, device: .navigator).gestures.tripleTapSecondInterval == 0.245)
+            precondition(f.store.gestures(for: 2, device: .navigator).gestures.tripleTapSecondInterval == 0.286)
         }
         check { f in
             var taps = f.store.activeGestures
@@ -545,19 +545,19 @@ private final class CalibrationPoster: GestureEventPosting {
         check { f in
             let before = f.store.gestures(for: 1, device: .navigator)
             let session = f.begin(.singleTapSwipe)
-            for index in 0..<10 {
+            for index in 0..<5 {
                 let t = 1.0 + Double(index) * 2
                 f.send(t, x: 500); f.send(t + 0.03)
                 f.send(t + 0.18, x: 700); f.send(t + 0.22, x: 800); f.send(t + 0.30)
             }
-            precondition(session.isComplete && session.sampleCount == 10)
+            precondition(session.isComplete && session.sampleCount == 5)
             precondition(f.poster.actions == 0 && f.poster.moves == 0 && f.poster.dragStarts == 0)
             precondition(f.store.gestures(for: 1, device: .navigator) == before)
             f.hid.applyCalibration()
             var expected = before
             expected.singleTapSwipe = .singleTapDefaults
-            expected.singleTapSwipe!.swipeWindow = 0.15
-            expected.singleTapSwipe!.fastSwipeDuration = 0.12
+            expected.singleTapSwipe!.swipeWindow = 0.195
+            expected.singleTapSwipe!.fastSwipeDuration = 0.156
             precondition(f.store.gestures(for: 1, device: .navigator) == expected, "Single-swipe calibration changes only its own timings")
         }
         check { f in
@@ -566,13 +566,13 @@ private final class CalibrationPoster: GestureEventPosting {
             f.hid.applyCalibration()
             assert(f.hid.calibrationSession != nil && f.store.gestures(for: 1, device: .navigator) == before)
             f.trials(.doubleTap)
-            assert(session.isComplete && session.sampleCount == 10)
+            assert(session.isComplete && session.sampleCount == 5)
             assert(!f.hid.isCalibrating)
             assert(f.poster.actions == 0 && f.poster.moves == 0 && f.poster.scrolls == 0 && f.poster.dragStarts == 0)
             assert(f.store.gestures(for: 1, device: .navigator) == before, "Capture must not save until Apply")
             f.hid.applyCalibration()
             var expected = before
-            expected.gestures.doubleTapInterval = 0.145
+            expected.gestures.doubleTapInterval = 0.164
             assert(f.store.gestures(for: 1, device: .navigator) == expected)
             assert(f.hid.calibrationSession == nil)
             f.send(40, x: 500); f.send(40.03)
@@ -582,12 +582,12 @@ private final class CalibrationPoster: GestureEventPosting {
             let before = f.store.gestures(for: 1, device: .navigator)
             let session = f.begin(.doubleTapSwipe)
             f.trials(.doubleTapSwipe)
-            assert(session.isComplete && session.sampleCount == 10)
+            assert(session.isComplete && session.sampleCount == 5)
             assert(f.poster.actions == 0 && f.poster.moves == 0 && f.poster.scrolls == 0 && f.poster.dragStarts == 0)
             f.hid.applyCalibration()
             var expected = before
-            expected.gestures.doubleTapInterval = 0.145
-            expected.doubleTapSwipe?.swipeWindow = 0.195
+            expected.gestures.doubleTapInterval = 0.164
+            expected.doubleTapSwipe?.swipeWindow = 0.221
             assert(f.store.gestures(for: 1, device: .navigator) == expected, "Only timing fields change; bindings/enabled/distance survive")
         }
         check { f in
@@ -627,10 +627,13 @@ private final class CalibrationPoster: GestureEventPosting {
             assert(session.cancellationReason != nil && !f.hid.isCalibrating)
         }
         check { f in
-            _ = f.begin(.doubleTapSwipe)
+            let before = f.store.gestures(for: 1, device: .navigator)
+            let session = f.begin(.doubleTapSwipe)
             f.trials(.doubleTapSwipe, intervals: Array(repeating: 0.9, count: 10))
+            precondition(session.sampleCount == 0 && session.rejection == .tooSlow(limit: 0.6),
+                         "Gaps no setting can recognize are refused with a reason, not clamped")
             f.hid.applyCalibration()
-            assert(f.store.gestures(for: 1, device: .navigator).gestures.doubleTapInterval == 0.6)
+            precondition(f.store.gestures(for: 1, device: .navigator) == before)
         }
         check { f in
             let session = f.begin()

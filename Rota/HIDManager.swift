@@ -636,21 +636,7 @@ final class NavigatorHIDManager: ObservableObject {
     func applyCalibration() {
         advanceCalibration(at: ProcessInfo.processInfo.systemUptime)
         guard let session = calibrationSession, session.isComplete, session.cancellationReason == nil,
-              let median = session.medianDoubleTapInterval else { return }
-        var timings = store.tapCalibration(for: calibrationDevice)
-        if session.mode == .tripleTap, let second = session.medianSecondTapInterval {
-            timings.tripleTapFirstInterval = min(600, max(50, (median * 1_000).rounded())) / 1_000
-            timings.tripleTapSecondInterval = min(600, max(50, (second * 1_000).rounded())) / 1_000
-        } else if session.mode != .singleTapSwipe {
-            timings.doubleTapInterval = min(600, max(50, (median * 1_000).rounded())) / 1_000
-        }
-        if session.mode == .singleTapSwipe, let window = session.medianSwipeWindow, let duration = session.medianSwipeDuration {
-            timings.singleSwipeWindow = min(800, max(100, (window * 1_000).rounded())) / 1_000
-            timings.singleSwipeDuration = min(300, max(60, (duration * 1_000).rounded())) / 1_000
-        }
-        if session.mode == .doubleTapSwipe, let window = session.medianSwipeWindow {
-            timings.doubleSwipeWindow = min(800, max(100, (window * 1_000).rounded())) / 1_000
-        }
+              let timings = session.timings(updating: store.tapCalibration(for: calibrationDevice)) else { return }
         let device = calibrationDevice
         endCalibration()
         store.updateTapCalibration(timings, for: device)

@@ -38,7 +38,8 @@ private final class FakePoster: GestureEventPosting {
         for direction in SwipeDirection.allCases { swipe[direction] = chord }
         taps.doubleTapSwipe = swipe
         store.updateGestures(taps, for: 1)
-        engine = GestureEngine(store: store, poster: poster, clock: { [unowned self] in self.now })
+        engine = GestureEngine(store: store, poster: poster, clock: { [unowned self] in self.now },
+            nativeDoubleClickInterval: { 0.5 })
     }
     func send(_ time: Double, _ points: [(Double, Double)] = [], button: Bool = false) {
         now = Date(timeIntervalSince1970: 1_000 + time)
@@ -538,5 +539,119 @@ private final class FakePoster: GestureEventPosting {
             precondition(legacySwipe.bottomLeft == nil && legacySwipe.bottomRight == nil)
         }
         print("Passed legacy decode, inheritance, default-profile copy, custom override, and diagonal persistence. No real input events posted.")
+        checkLatencyAndAccuracy()
+    }
+
+    @MainActor private static func clicks(_ f: Fixture, double: TapAction, triple: TapAction = .none) {
+        var taps = f.store.activeGestures
+        taps.oneFingerDoubleTap = double
+        taps.oneFingerTripleTap = triple
+        taps.doubleTapSwipe = nil
+        taps.gestures.touchAndHoldDrag = false
+        f.store.updateGestures(taps, for: 1)
+    }
+
+    /// Decisions are checked on the report that carries the evidence, with no
+    /// run loop in between, so any deliberate wait fails the test.
+    @MainActor private static func checkLatencyAndAccuracy() {
+        for triple in [TapAction.none, .tripleLeftClick] {
+            check { f in
+                clicks(f, double: .doubleLeftClick, triple: triple)
+                f.send(0, [(500,500)]); f.send(0.03)
+                precondition(f.poster.taps.map { $0.0 } == [.leftClick], "Left/double/triple left clicks never wait")
+                f.send(0.10, [(500,500)]); f.send(0.13)
+                f.send(0.20, [(500,500)]); f.send(0.23)
+                precondition(f.poster.taps.map { $0.0 } == [.leftClick, .leftClick, .leftClick],
+                    "The poster turns the stream into a native double or triple click")
+            }
+        }
+        check { f in
+            clicks(f, double: .doubleLeftClick)
+            var taps = f.store.activeGestures
+            taps.gestures.doubleTapInterval = 0.6 // Slower than this Mac's double click.
+            f.store.updateGestures(taps, for: 1)
+            f.send(0, [(500,500)]); f.send(0.03)
+            precondition(f.poster.taps.isEmpty, "A longer Rota rhythm cannot rely on native click counting")
+        }
+        check { f in
+            clicks(f, double: .rightClick)
+            f.send(0, [(500,500)]); f.send(0.03)
+            precondition(f.poster.taps.isEmpty, "A different double-tap action still needs the wait")
+            var released: Int?
+            for step in 0..<12 { // 8 ms reports, 12 units each: an ordinary pointer move.
+                f.send(0.08 + Double(step) * 0.008, [(500 + Double(step) * 12, 500)])
+                if released == nil, !f.poster.taps.isEmpty {
+                    released = step
+                    precondition(f.poster.moves <= 1)
+                }
+            }
+            precondition(released == 3, "Moving off releases the click on the first report past the tap radius")
+            precondition(f.poster.taps.map { $0.0 } == [.leftClick] && f.poster.moves > 0)
+            f.send(0.2); f.send(0.8)
+            precondition(f.poster.taps.count == 1, "Released once")
+        }
+        check { f in
+            clicks(f, double: .rightClick)
+            f.send(0, [(500,500)]); f.send(0.03)
+            f.send(0.1, [(500,500)]); f.send(0.108, [(520,500)]); f.send(0.116, [(505,500)]); f.send(0.13)
+            precondition(f.poster.taps.map { $0.0 } == [.rightClick], "A wobbly second tap is still a double tap")
+        }
+        check { f in
+            f.doubleTap()
+            f.send(0.2, [(500,500),(700,500)])
+            precondition(f.poster.taps.map { $0.0 } == [.rightClick], "Scrolling after a double tap must not lose it")
+            for step in 1..<10 { f.send(0.2 + Double(step) * 0.008, [(500,500 + Double(step) * 12),(700,500 + Double(step) * 12)]) }
+            f.send(0.29)
+            precondition(f.poster.scrolls > 0 && f.poster.taps.count == 1)
+        }
+        check { f in
+            var taps = f.store.activeGestures
+            taps.oneFingerDoubleTap = TapAction.none
+            f.store.updateGestures(taps, for: 1)
+            f.doubleTap(); f.send(0.2, [(500,500)]); f.send(0.23)
+            precondition(f.poster.taps.map { $0.0 } == [.leftClick, .leftClick])
+            f.engine.reset()
+        }
+        check { f in
+            var taps = f.store.activeGestures
+            taps.oneFingerDoubleTap = TapAction.none
+            taps.gestures.doubleTapInterval = 0.12
+            f.store.updateGestures(taps, for: 1)
+            f.doubleTap(); f.send(0.2, [(500,500)]); f.send(0.23)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            precondition(f.poster.taps.map { $0.0 } == [.leftClick, .leftClick, .leftClick],
+                "Swipe recognition must not swallow the third of three quick clicks")
+        }
+        // 24 degrees: past the right/bottom-right boundary. With no diagonals
+        // assigned it can only be right; with both assigned it stays ambiguous.
+        for diagonal in [false, true] {
+            for single in [false, true] {
+                check { f in
+                    f.enableSingleSwipe()
+                    var taps = f.store.activeGestures
+                    if !diagonal {
+                        taps.singleTapSwipe!.bottomRight = nil
+                        taps.doubleTapSwipe!.bottomRight = nil
+                    }
+                    f.store.updateGestures(taps, for: 1)
+                    f.send(0, [(500,500)]); f.send(0.03)
+                    if !single { f.send(0.08, [(500,500)]); f.send(0.10) }
+                    f.send(0.18, [(500,500)]); f.send(0.22, [(500 + 100 * cos(24 * .pi / 180), 500 + 100 * sin(24 * .pi / 180))]); f.send(0.26)
+                    precondition(f.poster.taps.count == (diagonal ? 0 : 1))
+                }
+            }
+        }
+        // Why tap-then-swipe still fires on lift: clicking and moving on looks
+        // identical until the finger stays down past the quick-swipe time.
+        for speed in stride(from: 3.0, through: 15, by: 3) {
+            check { f in
+                f.enableSingleSwipe()
+                f.send(0, [(500,500)]); f.send(0.03)
+                for step in 0..<40 { f.send(0.1 + Double(step) * 0.008, [(500 + Double(step) * speed, 500)]) }
+                f.send(0.43)
+                precondition(!f.poster.taps.contains { $0.0 == .shortcut }, "Tap then pointer move or drag is not a swipe")
+            }
+        }
+        print("Passed latency: native clicks at lift, waiting clicks released before the cursor moves; no lost double/triple clicks, boundary directions, and tap-then-move rejection.")
     }
 }

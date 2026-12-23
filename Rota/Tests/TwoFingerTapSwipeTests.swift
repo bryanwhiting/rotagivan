@@ -61,6 +61,33 @@ private final class PairPoster: GestureEventPosting {
         }
         engine.process(TrackpadReport(contacts: contacts, buttonDown: false, scanTime: 0), receivedAt: 1000 + t)
     }
+    func frame(_ t: Double, _ points: [(Double, Double)] = []) {
+        now = Date(timeIntervalSince1970: 1000 + t)
+        engine.process(TrackpadReport(contacts: points.enumerated().map {
+            FingerContact(id: UInt8($0.offset), x: $0.element.0, y: $0.element.1, touching: true, confident: true)
+        }, buttonDown: false, scanTime: UInt16(Int(t * 10_000) % 65_536)), receivedAt: 1000 + t)
+    }
+    var shortcuts: Int { poster.taps.filter { $0.0 == .shortcut }.count }
+    /// Left/right two-finger navigation, as in the built-in browser rule.
+    func enableNavigation() {
+        var taps = store.activeGestures
+        var swipe = DoubleTapSwipeSettings(enabled: true)
+        swipe.left = RecordedShortcut(keyCode: 33, modifiers: 0, keyLabel: "[")
+        swipe.right = RecordedShortcut(keyCode: 30, modifiers: 0, keyLabel: "]")
+        taps.twoFingerSwipe = swipe
+        store.updateGestures(taps, for: 1)
+    }
+    /// Plays 8 ms reports along `path` (centroid travel) and returns the time of the first scroll.
+    func play(from start: Double = 0, _ path: [(Double, Double)]) -> Double? {
+        var first: Double?
+        for (i, d) in path.enumerated() {
+            let t = Double(i) * 0.008
+            frame(start + t, [(500 + d.0, 500 + d.1), (700 + d.0, 500 + d.1)])
+            if first == nil, poster.scrolls > 0 { first = t }
+        }
+        frame(start + Double(path.count) * 0.008)
+        return first
+    }
     func tap(_ t: Double) { send(t); send(t + 0.03, count: 0) }
     func finish() { engine.reset(); defaults.removePersistentDomain(forName: suite) }
 }
@@ -189,5 +216,115 @@ private final class PairPoster: GestureEventPosting {
             precondition(overridden.twoFingerDoubleTapSwipe!.topLeft == original.twoFingerDoubleTapSwipe!.left)
         }
         print("Two-finger tap/swipe passed: all eight directions, both tap counts, staggered contacts, tap fallbacks, cancellation, ordinary scrolling, App Explorer, overrides, inheritance and persistence.")
+        checkLatencyAndAccuracy()
+    }
+
+    @MainActor private static func checkLatencyAndAccuracy() {
+        // Sensor noise and landing roll, repeatable between runs.
+        var seed: UInt64 = 42
+        func noise(_ size: Double) -> Double {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return (Double(seed >> 33) / Double(UInt32.max >> 1) * 2 - 1) * size
+        }
+        func path(_ frames: Int, speed: Double, degrees: Double, roll: (Double, Double) = (0, 0)) -> [(Double, Double)] {
+            let r = degrees * .pi / 180
+            return (0..<frames).map { i in
+                let settle = min(1, Double(i) / 3), move = Double(max(0, i - 3)) * speed
+                return (roll.0 * settle + cos(r) * move + (i == 0 ? 0 : noise(1.5)),
+                        roll.1 * settle + sin(r) * move + (i == 0 ? 0 : noise(1.5)))
+            }
+        }
+
+        check(single: false, double: false) { f in
+            f.enableNavigation()
+            let first = f.play((0..<40).map { (0, Double($0) * 10) })
+            precondition(first == 0.032, "Straight scrolling starts on the first report past the tap radius")
+        }
+        check(single: false, double: false) { f in
+            f.enableNavigation()
+            let first = f.play([(0, 0), (7, 0), (14, 1)] + (1..<45).map { (14, 1 + Double($0) * 10) })
+            precondition(first != nil && first! <= 0.05, "A sideways landing must not hold back a vertical scroll")
+        }
+        var swipes = 0, falseSwipes = 0, missedScrolls = 0, scrolls = 0
+        for trial in 0..<120 {
+            check(single: false, double: false) { f in
+                f.enableNavigation()
+                let left = trial % 2 == 0
+                _ = f.play(path(20, speed: [8, 12, 18][trial % 3], degrees: (left ? 180 : 0) + noise(15), roll: (noise(9), noise(16))))
+                if f.poster.taps.count == 1, f.poster.taps[0].1?.keyCode == (left ? 33 : 30) { swipes += 1 }
+            }
+            check(single: false, double: false) { f in
+                f.enableNavigation()
+                scrolls += 1
+                let first = f.play(path(45, speed: [3, 6, 12, 20][trial % 4], degrees: (trial % 2 == 0 ? 90 : 270) + noise(20), roll: (noise(16), noise(9))))
+                falseSwipes += f.shortcuts
+                if first == nil { missedScrolls += 1 }
+            }
+        }
+        print("Two-finger navigation: \(swipes)/120 swipes, \(falseSwipes)/\(scrolls) scrolls misread, \(missedScrolls) scrolls lost.")
+        precondition(swipes == 120 && falseSwipes == 0 && missedScrolls == 0, "\(swipes) swipes, \(falseSwipes) misread, \(missedScrolls) lost")
+
+        // Slow sideways scrolling and pinching stay native, alone or after a tap.
+        for afterTap in [false, true] {
+            check(single: afterTap, double: afterTap) { f in
+                f.enableNavigation()
+                if afterTap { f.tap(0) }
+                _ = f.play(from: 0.1, path(80, speed: 1.5, degrees: 0))
+                precondition(f.shortcuts == 0, "Slow horizontal scrolling is not a swipe")
+            }
+            for axis in stride(from: 0.0, to: 180, by: 30) {
+                for speed in [-9.0, -4, 4, 9] {
+                    for drift in [-3.0, 0, 3] {
+                        check(single: afterTap, double: afterTap) { f in
+                            f.enableNavigation()
+                            if afterTap { f.tap(0) }
+                            let r = axis * .pi / 180
+                            for i in 0..<18 {
+                                let spread = 200 + Double(i) * speed, x = 900 + Double(i) * drift
+                                f.frame(0.1 + Double(i) * 0.008, [
+                                    (x + cos(r) * spread + noise(1.5), 900 + sin(r) * spread + noise(1.5)),
+                                    (x - cos(r) * spread + noise(1.5), 900 - sin(r) * spread + noise(1.5))])
+                            }
+                            f.frame(0.25)
+                            precondition(f.shortcuts == 0, "Pinching never fires a swipe")
+                        }
+                    }
+                }
+            }
+        }
+
+        // With no multi-tap assigned, only the swipe window delays the tap.
+        check(single: true, double: false) { f in
+            var taps = f.store.activeGestures
+            taps.twoFingerDoubleTap = TapAction.none
+            taps.gestures.doubleTapInterval = 0.6
+            f.store.updateGestures(taps, for: 1)
+            f.tap(0)
+            f.now = Date(timeIntervalSince1970: 1000.3)
+            let began = Date()
+            while f.poster.taps.isEmpty, Date().timeIntervalSince(began) < 1 {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+            }
+            let waited = Date().timeIntervalSince(began)
+            print("Two-finger tap with only a swipe assigned ran after \(Int(waited * 1000)) ms.")
+            precondition(f.poster.taps.map { $0.0 } == [.enter] && waited < 0.55, "Wait for the 200 ms swipe window, not the 600 ms multi-tap one")
+        }
+        check(single: true, double: false) { f in
+            var taps = f.store.activeGestures
+            taps.twoFingerDoubleTap = TapAction.none
+            f.store.updateGestures(taps, for: 1)
+            f.tap(0); f.send(0.20); f.send(0.26, count: 0)
+            precondition(f.poster.taps.map { $0.0 } == [.enter, .enter], "A second tap landing in the window is not swallowed")
+        }
+        for single in [false, true] {
+            check(single: single, double: !single) { f in
+                f.tap(0); if !single { f.tap(0.1) }
+                for i in 0..<20 { f.frame(0.2 + Double(i) * 0.008, [(500 + Double(i) * 6, 500)]) }
+                f.frame(0.37)
+                precondition(f.poster.taps.map { $0.0 } == [single ? .enter : .rightClick] && f.poster.moves > 0,
+                    "Moving the pointer after a two-finger tap keeps the tap and the cursor")
+            }
+        }
+        print("Two-finger latency and accuracy passed: scroll start, landing roll, slow scrolling, pinching, tap wait and pointer hand-back.")
     }
 }

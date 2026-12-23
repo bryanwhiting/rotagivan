@@ -42,7 +42,8 @@ private final class TapFixture {
         gestures.twoFingerDoubleTap = nil
         gestures.doubleTapSwipe = nil
         store.updateGestures(gestures, for: 1)
-        engine = GestureEngine(store: store, poster: poster, clock: { [unowned self] in self.now })
+        engine = GestureEngine(store: store, poster: poster, clock: { [unowned self] in self.now },
+            nativeDoubleClickInterval: { 0 }) // Exercise deferred taps, not the native click stream.
     }
 
     func send(_ time: Double, points: [(Double, Double)] = []) {

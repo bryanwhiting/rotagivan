@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 
@@ -63,6 +64,7 @@ final class GestureEngine {
     private let poster: any GestureEventPosting
     private let clock: () -> Date
     private let inputMode: InputMode
+    private let nativeDoubleClickInterval: () -> TimeInterval
     private var synthesizesPointerEvents: Bool { inputMode == .navigator }
     private var syntheticDragActive: Bool { synthesizesPointerEvents && poster.dragging }
     private struct DeferredDoubleTap {
@@ -154,7 +156,9 @@ final class GestureEngine {
     }
 
     init(store: SettingsStore, poster: any GestureEventPosting = EventPoster(),
-         clock: @escaping () -> Date = Date.init, inputMode: InputMode = .navigator) {
+         clock: @escaping () -> Date = Date.init, inputMode: InputMode = .navigator,
+         nativeDoubleClickInterval: @escaping () -> TimeInterval = { NSEvent.doubleClickInterval }) {
+        self.nativeDoubleClickInterval = nativeDoubleClickInterval
         self.store = store
         self.poster = poster
         self.clock = clock
@@ -316,6 +320,15 @@ final class GestureEngine {
             case .fallback: finishDeferredDoubleTap()
             case .tap:
                 let deferred = deferredDoubleTap
+                if let deferred, !deferred.isSingleTapSwipe, deferred.tripleAction == .none {
+                    // No triple tap is assigned. Repeated plain clicks keep their
+                    // third click; any other double tap just runs.
+                    finishDeferredDoubleTap()
+                    if deferred.fallback.contains(where: { !$0.precedingSingles.isEmpty && $0.action == .leftClick }) {
+                        registerTap(fingerCount: deferred.fallback[0].fingerCount, at: now)
+                    }
+                    break
+                }
                 cancelTapSwipe()
                 if let deferred, synthesizesPointerEvents || nativeTapIsValid(at: now) {
                     if deferred.isSingleTapSwipe {
@@ -326,6 +339,9 @@ final class GestureEngine {
                     } else {
                         performTap(deferred.tripleAction, shortcut: deferred.tripleShortcut, at: now)
                     }
+                } else if let deferred, deferred.isSingleTapSwipe {
+                    // The second touch was no tap, but the first one was.
+                    deferred.fallback.forEach(flushPendingTap)
                 }
             case .cancelled: cancelTapSwipe()
             case .swipe(let direction):
@@ -353,7 +369,8 @@ final class GestureEngine {
         if syntheticDragActive { twoFingerNavigation = TwoFingerNavigationRecognizer() }
         else {
             let settings = activeGestures.twoFingerSwipe
-            let navigation = twoFingerNavigation.update(report, settings: settings, profileID: store.activeProfileID, at: now)
+            let navigation = twoFingerNavigation.update(report, settings: settings, profileID: store.activeProfileID,
+                scrollSlop: activeGestures.gestures.tapMaxMovement, at: now)
             if navigation.consumed {
                 endCursorTelemetry()
                 maximumMovement = max(maximumMovement, twoFingerNavigation.travel)
@@ -386,7 +403,7 @@ final class GestureEngine {
             holdingTapMotion = false
             cancelTapDragCandidate()
             endCursorTelemetry()
-            handleScroll(current)
+            handleScroll(current, at: now)
         } else if let finger = current.first {
             handleCursor(finger, at: now)
         }
@@ -492,6 +509,7 @@ final class GestureEngine {
             return
         }
         guard synthesizesPointerEvents else {
+            releasePendingTapIfTouchIsNotATap(at: now)
             cursorVelocity = .zero
             return
         }
@@ -504,6 +522,8 @@ final class GestureEngine {
         if tapDragCandidate, maximumMovement >= dragMovementThreshold {
             startTapDrag()
         }
+        releasePendingTapIfTouchIsNotATap(at: now)
+        guard touchProfileID != nil else { return } // The tap opened a HUD and reset this touch.
         if holdingTapMotion {
             let stillPotentialTap = touchProfileID == store.activeProfileID &&
                 tapSettings.tapToClick && tapSettings.resolvedKeepCursorStillForTaps &&
@@ -531,7 +551,7 @@ final class GestureEngine {
         store.cursorTelemetry.record(CursorSample(profileID: store.activeProfileID, speed: fingerSpeed, gain: scale, touching: true))
     }
 
-    private func handleScroll(_ contacts: [FingerContact]) {
+    private func handleScroll(_ contacts: [FingerContact], at now: Date) {
         let matching = contacts.compactMap { current -> (FingerContact, FingerContact)? in
             guard let previous = previousContacts[current.id] else { return nil }
             return (current, previous)
@@ -541,7 +561,8 @@ final class GestureEngine {
         let rawDY = matching.map { $0.0.y - $0.1.y }.reduce(0, +) / Double(matching.count)
         maximumMovement += hypot(rawDX, rawDY)
         guard maximumMovement > activeGestures.gestures.tapMaxMovement else { return }
-        guard synthesizesPointerEvents else { return }
+        releasePendingTapIfTouchIsNotATap(at: now)
+        guard synthesizesPointerEvents, touchProfileID != nil else { return }
         let profile = store.activeProfile
         // Both response modes must use capture timing. Processing-time gaps
         // shrink/expand when the UI is busy and distort acceleration/inertia.
@@ -568,6 +589,20 @@ final class GestureEngine {
         scrolling = true
     }
 
+    /// A tap waits only while the next touch could still complete a multi-tap.
+    /// Once that touch moves or rests too long, run the tap at once: before the
+    /// cursor or page moves, so a click lands where it was made.
+    private func releasePendingTapIfTouchIsNotATap(at now: Date) {
+        guard let pending = pendingTap, singleSwipe == nil, !tapDragCandidate else { return }
+        let held = now.timeIntervalSince(touchStart)
+        // The second finger of a fast tap-then-pair swipe may still be landing.
+        if tapPairSwipe != nil, !hadTwoFingers, held <= 0.06 { return }
+        let settings = activeGestures.gestures
+        guard maximumMovement > settings.tapMaxMovement || held > settings.tapMaxDuration else { return }
+        cancelPendingTap()
+        flushPendingTap(pending)
+    }
+
     private func finishTouch(at now: Date) {
         if let candidate = singleSwipe {
             let dx = singleSwipeLast.x - touchOrigin.x
@@ -580,7 +615,7 @@ final class GestureEngine {
                 cursorVelocity = .zero
                 lastTap = .distantPast
                 lastTapProfileID = nil
-                if let direction = SwipeDirection.classify(dx: dx, dy: dy) {
+                if let direction = SwipeDirection.classify(dx: dx, dy: dy, assigned: candidate) {
                     dispatchTap(candidate.action(for: direction), shortcut: candidate[direction])
                 }
                 return
@@ -629,13 +664,17 @@ final class GestureEngine {
             if dragging.dragRegrip {
                 pendingDragEnd?.invalidate()
                 pendingDragEndAt = now.addingTimeInterval(dragging.dragRegripWindow)
-                pendingDragEnd = Timer.scheduledTimer(withTimeInterval: dragging.dragRegripWindow, repeats: false) { [weak self] _ in
+                let timer = Timer(timeInterval: dragging.dragRegripWindow, repeats: false) { [weak self] _ in
                     MainActor.assumeIsolated {
                         self?.pendingDragEnd = nil
                         self?.pendingDragEndAt = nil
                         self?.poster.endDrag()
                     }
                 }
+                // Dragging Rota's own window or slider runs a tracking loop that
+                // only this mouse-up can end.
+                pendingDragEnd = timer
+                RunLoop.main.add(timer, forMode: .common)
             } else {
                 pendingDragEndAt = nil
                 poster.endDrag()
@@ -690,9 +729,10 @@ final class GestureEngine {
                         configuration: active)
                     lastTap = .distantPast
                     swipeRecognizer.arm(at: now, settings: swipeSettings,
-                        tripleTapDuration: tripleAction == .none ? nil : active.gestures.tapMaxDuration,
-                        tripleTapRadius: active.gestures.tapMaxMovement, tripleTapInterval: secondInterval,
-                        fingerCount: fingerCount)
+                        tripleTapDuration: active.gestures.tapMaxDuration,
+                        tripleTapRadius: active.gestures.tapMaxMovement,
+                        tripleTapInterval: tripleAction == .none ? 0 : secondInterval,
+                        fingerCount: fingerCount, tapCountsFromLanding: tripleAction == .none)
                     let wait = tripleAction == .none ? swipeSettings.resolvedWindow : max(swipeSettings.resolvedWindow, secondInterval)
                     let timer = Timer(timeInterval: wait, repeats: false) { [weak self] _ in
                         MainActor.assumeIsolated {
@@ -718,7 +758,15 @@ final class GestureEngine {
             pendingTapTimer = nil
         }
 
-        guard doubleAction != .none || tripleAction != .none || canSwipe || canSingleSwipe || canPairSwipe else {
+        // Left, double-left and triple-left clicks are one native click stream:
+        // the poster counts quick repeats itself, so nothing needs to wait.
+        let nativeClickRhythm = synthesizesPointerEvents && action == .leftClick &&
+            (doubleAction == .none || doubleAction == .doubleLeftClick) &&
+            (tripleAction == .none || tripleAction == .tripleLeftClick) &&
+            active.gestures.resolvedKeepCursorStillForTaps &&
+            max(firstInterval, tripleAction == .none ? 0 : secondInterval) <= nativeDoubleClickInterval()
+        let hasMultiTap = (doubleAction != .none || tripleAction != .none) && !nativeClickRhythm
+        guard hasMultiTap || canSwipe || canSingleSwipe || canPairSwipe else {
             performTap(action, shortcut: shortcut, at: now)
             return
         }
@@ -730,11 +778,13 @@ final class GestureEngine {
                 fallback: [first], tripleAction: .none, tripleShortcut: nil, configuration: active,
                 isSingleTapSwipe: true)
             lastTap = .distantPast
+            // With no multi-tap to tell apart, only the swipe window counts.
+            let tapWait = hasMultiTap || canSwipe ? firstInterval : 0
             swipeRecognizer.arm(at: now, settings: singleSettings,
                 tripleTapDuration: active.gestures.tapMaxDuration, tripleTapRadius: active.gestures.tapMaxMovement,
-                tripleTapInterval: firstInterval, fingerCount: 2,
-                maximumDuration: singleSettings.resolvedFastDuration)
-            let timer = Timer(timeInterval: max(singleSettings.resolvedWindow, firstInterval), repeats: false) { [weak self] _ in
+                tripleTapInterval: tapWait, fingerCount: 2,
+                maximumDuration: singleSettings.resolvedFastDuration, tapCountsFromLanding: true)
+            let timer = Timer(timeInterval: max(singleSettings.resolvedWindow, tapWait), repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     if self.swipeRecognizer.expire(at: self.clock()) { self.finishDeferredDoubleTap() }
@@ -744,7 +794,7 @@ final class GestureEngine {
             RunLoop.main.add(timer, forMode: .common)
             return
         }
-        let firstTapWait = doubleAction != .none || tripleAction != .none || canSwipe ? firstInterval : 0
+        let firstTapWait = hasMultiTap || canSwipe ? firstInterval : 0
         let wait = max(firstTapWait, canSingleSwipe ? singleSettings!.resolvedWindow : 0,
             canPairSwipe ? pairSettings!.resolvedWindow : 0)
         schedulePendingTap(PendingTap(profileID: store.activeProfileID, fingerCount: fingerCount,
@@ -768,7 +818,8 @@ final class GestureEngine {
         var captured = pending
         captured.configuration = activeGestures
         pendingTap = captured
-        pendingTapTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
+        // Common modes: a tap must not stall while a menu or window is tracking.
+        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let pending = self.pendingTap else { return }
                 self.pendingTap = nil
@@ -780,6 +831,8 @@ final class GestureEngine {
                 }
             }
         }
+        pendingTapTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func performTap(_ action: TapAction, shortcut: RecordedShortcut?, at date: Date) {

@@ -23,6 +23,75 @@ struct HUDSettingsView: View {
     }
 }
 
+/// Undo and redo for every edit made on the HUD page or in the HUD's own editor.
+/// Shared, so it survives leaving the page. A step applies only while the HUDs
+/// still look the way it left them: a sync, MCP or profile change in between
+/// makes it unavailable instead of being overwritten.
+@MainActor final class HUDEditHistory: ObservableObject {
+    static let shared = HUDEditHistory()
+    private struct Step { let before: AppExplorerSettings?; let after: AppExplorerSettings? }
+    @Published private var past: [Step] = []
+    @Published private var future: [Step] = []
+    private weak var owner: SettingsStore?
+
+    func apply(_ next: AppExplorerSettings, to store: SettingsStore) {
+        let before = store.settings.appExplorer
+        guard before != next else { return }
+        if !canUndo(store) { past = [] }
+        owner = store
+        future = []
+        past.append(Step(before: before, after: next))
+        if past.count > 50 { past.removeFirst() }
+        store.settings.appExplorer = next
+    }
+    func canUndo(_ store: SettingsStore) -> Bool {
+        guard owner === store, let step = past.last else { return false }
+        return step.after == store.settings.appExplorer
+    }
+    func canRedo(_ store: SettingsStore) -> Bool {
+        guard owner === store, let step = future.last else { return false }
+        return step.before == store.settings.appExplorer
+    }
+    func undo(_ store: SettingsStore) {
+        guard canUndo(store) else { return }
+        let step = past.removeLast(); future.append(step)
+        store.settings.appExplorer = step.before
+    }
+    func redo(_ store: SettingsStore) {
+        guard canRedo(store) else { return }
+        let step = future.removeLast(); past.append(step)
+        store.settings.appExplorer = step.after
+    }
+}
+
+extension SettingsStore {
+    /// The one way settings screens change HUDs, so every edit can be undone.
+    func editHUD(_ next: AppExplorerSettings) { HUDEditHistory.shared.apply(next, to: self) }
+}
+
+/// ⌘Z and ⇧⌘Z. While a text field is being edited the keys undo typing instead.
+struct HUDUndoButtons: View {
+    @ObservedObject var store: SettingsStore
+    @ObservedObject private var history = HUDEditHistory.shared
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Button { run("undo:") { history.undo(store) } } label: { Label("Undo", systemImage: "arrow.uturn.backward") }
+                .keyboardShortcut("z").disabled(!history.canUndo(store))
+                .help("Undo the last HUD change (⌘Z)").accessibilityIdentifier("hud-undo")
+            Button { run("redo:") { history.redo(store) } } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
+                .keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!history.canRedo(store))
+                .help("Redo (⇧⌘Z)").accessibilityIdentifier("hud-redo")
+        }.buttonStyle(.rotaIcon).labelStyle(.iconOnly)
+    }
+
+    private func run(_ textCommand: String, _ action: () -> Void) {
+        if NSApp.currentEvent?.type == .keyDown, NSApp.keyWindow?.firstResponder is NSTextView {
+            NSApp.sendAction(Selector(textCommand), to: nil, from: nil)
+        } else { action() }
+    }
+}
+
 struct BuiltInHUDDefaultEditor: View {
     @ObservedObject var store: SettingsStore
     let group: ExplorerReservedGroup
@@ -81,7 +150,7 @@ struct BuiltInHUDDefaultEditor: View {
         if next.builtInDefaults == nil { next.builtInDefaults = [:] }
         next.builtInDefaults?[group.rawValue] = layout
         guard next.hasValidFavorites else { error = "Remove occupied tiles before reducing the number of slots."; return }
-        store.settings.appExplorer = next; error = nil
+        store.editHUD(next); error = nil
     }
     private func sourceToggle(_ title: String, _ keyPath: WritableKeyPath<RecentPlaceSources, Bool>, id: String) -> some View {
         Toggle(title, isOn: Binding(get: { layout.resolvedRecentSources[keyPath: keyPath] }, set: { enabled in
@@ -115,7 +184,7 @@ struct BuiltInHUDDefaultEditor: View {
                 }
                 Button("Restore original…") { restoring = true }.accessibilityIdentifier("builtin-hud-restore")
             }
-            Text(group.hasEditableDefaults ? "Click a tile to edit the default. New \(group.title) HUDs use this layout; existing copies stay unchanged."
+            Text(group.hasEditableDefaults ? "Click a tile to change it. Drag to rearrange."
                 : "Preview positions only. \(group == .chromeTabs ? "Open Chrome tabs" : group == .recentAppsAndTabs ? "Running apps, Chrome tabs and Slack channels" : "Running apps") fill these tiles on this Mac. Choose how many tiles new layers show.")
                 .font(.callout).foregroundStyle(.secondary)
             ExplorerHUDSettingsPreview(settings: preview, theme: settings.resolvedTheme,
@@ -133,13 +202,12 @@ struct BuiltInHUDDefaultEditor: View {
                 workspace: true)
                 .frame(height: 410).accessibilityIdentifier("builtin-hud-preview")
             if let error { Text(error).font(.caption).foregroundStyle(.red) }
-            Text("Add this layer from Add HUD or choose it under Built-in HUDs in a tile’s action picker.").font(.caption).foregroundStyle(.secondary)
         }.frame(maxWidth: .infinity, alignment: .leading)
         .task { await loadChromeTabs() }
         .confirmationDialog("Restore the original \(group.title) default?", isPresented: $restoring) {
             Button("Restore original", role: .destructive) {
                 var next = settings; next.builtInDefaults?[group.rawValue] = nil
-                store.settings.appExplorer = next; error = nil; editing = nil
+                store.editHUD(next); error = nil; editing = nil
             }
         } message: { Text("Only this default is reset. Your existing HUD layers are kept.") }
     }
@@ -162,7 +230,6 @@ struct BuiltInHUDDefaultEditor: View {
 
 struct WindowManagerSettingsView: View {
     @ObservedObject var store: SettingsStore
-    var workspace = false
     var showCanvas = true
     @State private var error: String?
     @State private var shortcutAction: TapAction = .shortcut
@@ -174,19 +241,19 @@ struct WindowManagerSettingsView: View {
     private func save(_ updated: ExplorerWindowSettings) {
         var next = explorer; next.windowManager = updated
         guard next.hasValidFavorites else { error = "Use different keys for each window layer and command. Escape is reserved."; return }
-        store.settings.appExplorer = next; error = nil
+        store.editHUD(next); error = nil
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("Customize this HUD layer like the main HUD. Each tile can place the window, run a command, or open another HUD layer. Drag tiles to rearrange them; use the layer rail for alternate layouts.")
                 .font(.callout).foregroundStyle(.secondary)
             if showCanvas {
-            AppExplorerSettingsView(store: store, workspace: workspace, configurationOverride: Binding(get: {
+            AppExplorerSettingsView(store: store, configurationOverride: Binding(get: {
                 explorer.windowEditor()
             }, set: { updated in
                 var next = explorer
                 guard next.saveWindowEditor(updated) else { error = "This HUD layer exceeds the nesting or tile limits."; return }
-                store.settings.appExplorer = next; error = nil
+                store.editHUD(next); error = nil
             }), scopeTitle: "Window Manager", windowManagerOnly: true, windowApplet: true,
                 windowOwnerPath: [])
             }
@@ -256,7 +323,6 @@ struct WindowManagerSettingsView: View {
 struct AppExplorerSettingsView: View {
     @ObservedObject var store: SettingsStore
     @State private var editingURLPath: [ExplorerSlot]?
-    @State private var editingShortcutPath: [ExplorerSlot]?
     @State private var selectedLayerID: UUID?
     @State private var editingLayer: ExplorerHoldLayer?
     @State private var editingDefaultLayer = false
@@ -269,25 +335,23 @@ struct AppExplorerSettingsView: View {
     @State private var tileLayerSnapshot: AppExplorerFavorite?
     @State private var tileLayerOwnerID: UUID?
     @State private var inheritTileLayers = false
-    @State private var editingApplicationPath: [ExplorerSlot]?
     @State private var importingBookmarks = false
     @State private var groupPath: [ExplorerSlot]
     @State private var editingGroupPath: [ExplorerSlot]?
     @State private var removingGroupPath: [ExplorerSlot]?
     @State private var groupError: String?
-    @State private var slotSpace = UUID()
-    @State private var slotFrames: [ExplorerSlot: CGRect] = [:]
-    @State private var slotDrag: ExplorerSlotDrag?
-    @State private var dropTarget: ExplorerSlot?
     @State private var tileTransfer: ExplorerTileTransfer?
     @State private var previewSelection: ExplorerSlot = .up
     @State private var previewDrag: ExplorerSlotDrag?
     @State private var previewEditing: ExplorerSlot?
+    @State private var pickingTile: ExplorerSlot?
+    @Environment(\.hotkeyDictionary) private var dictionary
+    @Environment(\.hudActionLayers) private var actionLayers
+    @Environment(\.hudActionDestinations) private var actionDestinations
     @State private var editingTileBinding: ActionBinding?
     @State private var workspaceDetails = false
     @State var workspaceFocus: HUDWorkspaceFocus = .hud
     @State var pendingGroupPath: [ExplorerSlot]?
-    @State var showingWorkspaceOptions = false
     @State var restoringDefaultWindow = false
     @State private var pendingConversion: HUDLayerBuiltIn?
     @State private var confirmingConversion = false
@@ -301,7 +365,6 @@ struct AppExplorerSettingsView: View {
     private var transferPath: [ExplorerTilePathStep] {
         transferPrefix + (selectedLayerID.map { [.layer($0)] } ?? []) + groupPath.map { .group($0) }
     }
-    private let grid: [[ExplorerSlot?]] = [[.topLeft, .up, .topRight], [.left, nil, .right], [.bottomLeft, .down, .bottomRight]]
     private var baseSettings: AppExplorerSettings { configurationOverride?.wrappedValue ?? store.settings.appExplorer ?? AppExplorerSettings() }
     private let configurationOverride: Binding<AppExplorerSettings>?
     private let scopeTitle: String?
@@ -391,6 +454,31 @@ struct AppExplorerSettingsView: View {
         if saveBase(next) { selectHUD(id) }
     }
 
+    private var docksInspector: Bool { workspace && !workspaceCanvasOnly }
+
+    /// An empty tile has one useful next step, so clicking it goes straight to
+    /// the action picker. A tile that already does something opens its editor.
+    private var tileSelection: Binding<ExplorerSlot?> {
+        Binding(get: { previewEditing }, set: { slot in
+            let isEmpty = slot.map { slot in !favorites.contains { $0.direction == slot } } ?? false
+            previewEditing = isEmpty && !docksInspector ? nil : slot
+            if isEmpty { pickingTile = slot }
+        })
+    }
+
+    private func assign(_ action: BindingAction, at direction: ExplorerSlot) {
+        guard let replacement = action.favorite(at: direction) else { return }
+        edit { $0.setFavorite(preservingHotkey(replacement, at: groupPath + [direction]), at: direction, in: groupPath) }
+    }
+
+    private func assign(_ group: ExplorerReservedGroup, at direction: ExplorerSlot) {
+        guard groupPath.count < AppExplorerSettings.maximumGroupDepth || (group == .windowManager && !windowManagerOnly) else { return }
+        let tile = preservingHotkey(baseSettings.builtInTile(group, at: direction, insideWindowManager: windowManagerOnly),
+            at: groupPath + [direction])
+        edit { $0.setFavorite(tile, at: direction, in: groupPath) }
+        if !docksInspector { previewEditing = nil }
+    }
+
     private var visualHUDPreview: some View {
         ExplorerHUDSettingsPreview(settings: settings, theme: store.settings.appExplorer?.resolvedTheme ?? settings.resolvedTheme,
             dictionary: store.settings.resolvedHotkeyDictionary, groupPath: groupPath,
@@ -408,8 +496,8 @@ struct AppExplorerSettingsView: View {
                 guard let drag = previewDrag, let target else { return }
                 var next = settings
                 if drag.apply(to: target, in: groupPath, settings: &next), save(next) { previewSelection = target }
-            }, editingTile: $previewEditing, editor: generatedBuiltIn == nil ? { direction in tilePopover(direction) } : nil,
-            editorPopover: !(workspace && !workspaceCanvasOnly), workspace: workspace)
+            }, editingTile: tileSelection, editor: generatedBuiltIn == nil ? { direction in tilePopover(direction) } : nil,
+            editorPopover: !docksInspector, workspace: workspace)
             .padding(.top, workspace ? 0 : -20)
             .frame(maxWidth: .infinity)
     }
@@ -417,39 +505,8 @@ struct AppExplorerSettingsView: View {
     private var visualHUDControls: some View {
         VStack(alignment: .leading, spacing: 14) {
             visualHUDControlRow
-            if workspace {
-                HStack(spacing: 16) {
-                    ScrollView(.horizontal, showsIndicators: true) {
-                        HStack(spacing: 4) {
-                            layerRailButton(nil, name: "Main HUD", symbol: "safari")
-                            ForEach(baseSettings.holdLayers ?? []) { layer in
-                                layerRailButton(layer.id, name: layer.name, symbol: layer.builtIn?.symbol ?? "square.3.layers.3d")
-                            }
-                        }.padding(.vertical, 4)
-                    }.accessibilityIdentifier("hud-layer-rail")
-                    if groupPath.isEmpty && !editingWindowManager { workspaceLocation.fixedSize() }
-                }
-            }
-            if !workspace {
-                Text("Click any surrounding HUD to bring it forward and edit it. Use Actions & hotkeys to add actions to the selected HUD.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-    }
-    private var workspaceOptions: some View {
-        RotaMenuButton("Options", systemImage: "slider.horizontal.3", help: "HUD options",
-                       accessibilityTitle: "HUD options") {
-                Toggle("Invert picker direction", isOn: invertPickerBinding)
-                Picker("Two-finger HUD navigation", selection: swipeDirectionBinding) {
-                    ForEach(HUDSwipeDirection.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                Divider()
-                Toggle("Animate HUD feedback", isOn: animationBinding)
-                Toggle("Put mouse in center of selected app", isOn: centerCursorBinding)
-                Divider()
-                Button("Layer settings…") { workspaceDetails = true }
-                    .accessibilityIdentifier("hud-layer-settings")
-                manageHUDCommands
+            Text("Click any surrounding HUD to bring it forward and edit it. Use Actions & hotkeys to add actions to the selected HUD.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
     private var windowWorkspace: some View {
@@ -466,11 +523,17 @@ struct AppExplorerSettingsView: View {
             }), scopeTitle: "Window Manager", windowManagerOnly: true, windowApplet: true,
             windowOwnerPath: [])
     }
+
+    /// The Window Manager canvas sits inside the HUD workspace, whose list and
+    /// inspector already select, add and remove HUDs. It adds one row for what
+    /// belongs to the window layout itself.
     private var workspaceLocation: some View {
         HStack(spacing: 6) {
-            if workspaceCanvasOnly || !groupPath.isEmpty {
+            if !groupPath.isEmpty {
                 Button(baseSettings.holdLayers?.first { $0.id == selectedLayerID }?.name ?? scopeTitle ?? "Main HUD") { groupPath = [] }
                     .buttonStyle(.rotaLink).lineLimit(1)
+            } else if baseSettings.holdLayers?.isEmpty == false {
+                hudLayerPicker(showsTitle: false).frame(maxWidth: 160)
             }
             ForEach(groupPath.indices, id: \.self) { index in
                 Image(systemName: "chevron.right").font(.caption2)
@@ -478,55 +541,53 @@ struct AppExplorerSettingsView: View {
                     groupPath = Array(groupPath.prefix(index + 1))
                 }.buttonStyle(.rotaLink).lineLimit(1)
             }
-            if workspaceCanvasOnly || !groupPath.isEmpty { Spacer(minLength: 4) }
-            if generatedBuiltIn == nil {
-                RotaMenuButton("\(settings.count(at: groupPath)) slots", kind: .field) {
-                    Picker("Slots", selection: Binding(get: { settings.count(at: groupPath) }, set: { count in
-                        var next = settings
-                        guard next.resize(to: count, at: groupPath) else {
-                            groupError = "Remove some tiles before choosing fewer slots. Your existing tiles have been kept."; return
-                        }
-                        _ = save(next)
-                    })) { ForEach(Array(2...16), id: \.self) { Text("\($0) slots").tag($0) } }
-                    if !groupPath.isEmpty, settings.favorite(at: groupPath)?.isPureGroup == true {
-                        Picker("Contents", selection: Binding(get: { settings.favorite(at: groupPath)?.groupMode ?? .favorites }, set: { mode in
-                            guard let direction = groupPath.last, var group = settings.favorite(at: groupPath) else { return }
-                            group.groupMode = mode
-                            edit { $0.setFavorite(group, at: direction, in: Array(groupPath.dropLast())) }
-                        })) {
-                            Text("Assigned favorites").tag(AppExplorerMode.favorites)
-                            Text("Recent apps").tag(AppExplorerMode.recent)
-                        }
-                        Button("Rename…") { editingGroupPath = groupPath }
+            Spacer(minLength: 4)
+            RotaMenuButton("\(settings.count(at: groupPath)) slots", kind: .field) {
+                Picker("Slots", selection: slotCountBinding) { ForEach(Array(2...16), id: \.self) { Text("\($0) slots").tag($0) } }
+                if !groupPath.isEmpty, settings.favorite(at: groupPath)?.isPureGroup == true {
+                    Picker("Contents", selection: groupModeBinding) {
+                        Text("Assigned favorites").tag(AppExplorerMode.favorites)
+                        Text("Recent apps").tag(AppExplorerMode.recent)
                     }
+                    Button("Rename…") { editingGroupPath = groupPath }
                 }
-                .accessibilityIdentifier("hud-workspace-slots")
             }
-        }.font(.caption).accessibilityIdentifier("hud-workspace-location")
+            .accessibilityIdentifier("hud-workspace-slots")
+            RotaMenuButton("Window layout options", systemImage: "ellipsis.circle", kind: .icon) {
+                Button("Actions & hotkeys…") { openHUDActions() }
+                Button("New window layout…") { creatingLayer = true; editingLayer = .empty() }
+                    .disabled(baseSettings.resolvedHUDPositions.count >= HUDLayerPosition.allCases.count)
+                Divider()
+                manageHUDCommands
+            }
+        }.font(.caption).padding(.horizontal, 10)
+            .accessibilityElement(children: .contain).accessibilityIdentifier("hud-workspace-location")
     }
-    private func layerRailButton(_ id: UUID?, name: String, symbol: String) -> some View {
-        Button { selectedLayerID = id; groupPath = [] } label: {
-            Text(name).font(.system(size: 12, weight: selectedLayerID == id ? .semibold : .regular))
-                .lineLimit(1).fixedSize().padding(.horizontal, 12).padding(.vertical, 7)
-                .foregroundStyle(selectedLayerID == id ? Color.primary : Color.secondary)
-                .background(selectedLayerID == id ? Color.accentColor.opacity(0.14) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 7))
-                .contentShape(RoundedRectangle(cornerRadius: 7))
-        }.buttonStyle(.plain)
-            .accessibilityIdentifier("hud-layer-button-" + (id?.uuidString ?? "main"))
-            .accessibilityValue(selectedLayerID == id ? "Selected" : "Not selected")
+    private var slotCountBinding: Binding<Int> {
+        Binding(get: { settings.count(at: groupPath) }, set: { count in
+            var next = settings
+            guard next.resize(to: count, at: groupPath) else {
+                groupError = "Remove some tiles before choosing fewer slots. Your existing tiles have been kept."; return
+            }
+            _ = save(next)
+        })
+    }
+    private var groupModeBinding: Binding<AppExplorerMode> {
+        Binding(get: { settings.favorite(at: groupPath)?.groupMode ?? .favorites }, set: { mode in
+            guard let direction = groupPath.last, var group = settings.favorite(at: groupPath) else { return }
+            group.groupMode = mode
+            edit { $0.setFavorite(group, at: direction, in: Array(groupPath.dropLast())) }
+        })
+    }
+    private func openHUDActions() {
+        if !groupPath.isEmpty { openGroupHotkeys() }
+        else if let layer = selectedHoldLayer { creatingLayer = false; editingLayer = layer }
+        else { editingDefaultLayer = true }
     }
     private var visualHUDControlRow: some View {
             HStack {
-                if workspaceCanvasOnly {
-                    hudLayerPicker(showsTitle: false).frame(width: 160)
-                } else if !workspace { hudLayerPicker(showsTitle: true).frame(maxWidth: 260) }
-                Button("Actions & hotkeys…") {
-                    if !groupPath.isEmpty { openGroupHotkeys() }
-                    else if let layer = baseSettings.holdLayers?.first(where: { $0.id == selectedLayerID }) {
-                        creatingLayer = false; editingLayer = layer
-                    } else { editingDefaultLayer = true }
-                }
+                hudLayerPicker(showsTitle: true).frame(maxWidth: 260)
+                Button("Actions & hotkeys…") { openHUDActions() }
                 .accessibilityIdentifier("hud-visual-actions")
                 .help("Actions and hotkeys for this HUD")
                 Spacer(minLength: 8)
@@ -565,11 +626,7 @@ struct AppExplorerSettingsView: View {
                 .disabled(baseSettings.resolvedHUDPositions.count >= HUDLayerPosition.allCases.count ||
                     (scopeTitle != nil && baseSettings.holdLayers == nil))
                 .accessibilityIdentifier("hud-visual-add")
-                if workspace && !workspaceCanvasOnly {
-                    workspaceOptions
-                } else {
-                    RotaMenuButton("Manage", systemImage: "ellipsis.circle") { manageHUDCommands }
-                }
+                RotaMenuButton("Manage", systemImage: "ellipsis.circle") { manageHUDCommands }
             }
     }
     @ViewBuilder private var manageHUDCommands: some View {
@@ -595,10 +652,9 @@ struct AppExplorerSettingsView: View {
             .accessibilityIdentifier("hud-layer-picker")
     }
 
-    var compact = false
     var onGroupPathChange: (([ExplorerSlot]) -> Void)? = nil
 
-    init(store: SettingsStore, groupPath: [ExplorerSlot] = [], compact: Bool = false, initialLayerID: UUID? = nil, workspace: Bool = false,
+    init(store: SettingsStore, groupPath: [ExplorerSlot] = [], initialLayerID: UUID? = nil, workspace: Bool = false,
          workspaceCanvasOnly: Bool = false,
          workspaceMap: AppExplorerSettings? = nil, workspaceLayerID: UUID? = nil,
          onWorkspaceLayer: ((UUID?) -> Void)? = nil,
@@ -614,7 +670,6 @@ struct AppExplorerSettingsView: View {
         self.calibration = calibration
         _groupPath = State(initialValue: groupPath)
         _selectedLayerID = State(initialValue: initialLayerID)
-        self.compact = compact
         self.workspace = workspace
         self.workspaceCanvasOnly = workspaceCanvasOnly
         self.workspaceMap = workspaceMap
@@ -637,10 +692,8 @@ struct AppExplorerSettingsView: View {
             if workspace && !workspaceCanvasOnly {
                 workspaceLayout
             } else if workspace {
-                visualHUDControlRow
-                if !editingWindowManager { workspaceLocation }
-                if editingWindowManager { windowWorkspace }
-                else { visualHUDPreview.frame(maxWidth: .infinity, maxHeight: .infinity) }
+                workspaceLocation
+                visualHUDPreview.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
             if let scopeTitle {
                 Label("Layers for \(scopeTitle)", systemImage: "square.3.layers.3d").font(.headline)
@@ -658,7 +711,7 @@ struct AppExplorerSettingsView: View {
                 }
                 }
             }
-            if !compact && scopeTitle == nil {
+            if scopeTitle == nil {
                 HStack {
                     Label("HUD layout", systemImage: "safari").font(.headline)
                     Spacer()
@@ -677,58 +730,20 @@ struct AppExplorerSettingsView: View {
                     }
                 }
             }
-            if compact {
-                HStack {
-                    if scopeTitle == nil {
-                        RotaMenuButton("Explorer appearance", systemImage: "paintpalette", kind: .icon) {
-                            Toggle("Animate HUD feedback", isOn: animationBinding)
-                            Toggle("Put mouse in center of selected app", isOn: centerCursorBinding)
-                        }
-                    }
-                    RotaSelect("HUD layer", selection: $selectedLayerID, options: [RotaOption("Default", value: nil as UUID?)] +
-                        (baseSettings.holdLayers ?? []).map { RotaOption($0.name, value: Optional($0.id)) })
-                    Button("Add HUD layer") {
-                        creatingLayer = true
-                        editingLayer = .empty()
-                    }.disabled(baseSettings.resolvedHUDPositions.count >= HUDLayerPosition.allCases.count ||
-                        (scopeTitle != nil && baseSettings.holdLayers == nil))
-                    Button {
-                        importingBookmarks = true
-                    } label: {
-                        Label("Import bookmarks", systemImage: "book.closed")
-                    }
-                    .disabled(generatedBuiltIn != nil || isRecentGroup || availableBookmarkSlots.isEmpty)
-                    .help(availableBookmarkSlots.isEmpty ? "Remove a tile to make room for a bookmark." :
-                        "Import Chrome or Safari bookmarks into open tiles in this HUD layer.")
-                    if !groupPath.isEmpty {
-                        Button("Edit hotkeys…") { openGroupHotkeys() }
-                    } else if let layer = baseSettings.holdLayers?.first(where: { $0.id == selectedLayerID }) {
-                        Button("Edit hotkeys…") { creatingLayer = false; editingLayer = layer }
-                        Button("Remove", role: .destructive) { removingLayer = true }
-                    } else {
-                        Button("Edit hotkeys…") { editingDefaultLayer = true }
-                    }
-                }.font(.subheadline)
-            } else {
-                visualHUDControls
-            }
-            if scopeTitle == nil && compact {
-                Text("Assign keyboard shortcuts or trackpad gestures to this layer’s actions.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
+            visualHUDControls
             if windowManagerOnly {
-                Text("Slot direction and window position are independent. Use ••• → Window management → Resize window to assign any position and size.")
+                Text("Slot direction and window position are independent. Click a tile to assign any position and size.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let builtIn = generatedBuiltIn {
-                if !compact && !(workspace && builtIn == .windowManager) { visualHUDPreview }
+                visualHUDPreview
                 RotaCard {
                     VStack(alignment: .leading, spacing: 12) {
                         Label(builtIn.title, systemImage: builtIn.symbol).font(.headline)
                         Text("This position opens the built-in HUD directly. Swipe to another position to leave it.")
                             .font(.callout).foregroundStyle(.secondary)
                         if builtIn == .windowManager {
-                            WindowManagerSettingsView(store: store, workspace: workspace)
+                            WindowManagerSettingsView(store: store)
                         } else if builtIn == .recentApps {
                             Text("The active app is outlined on the left. Other recent apps start at top-left and continue clockwise.")
                         } else if builtIn == .chromeTabs {
@@ -742,13 +757,7 @@ struct AppExplorerSettingsView: View {
                 }
             } else {
             RotaSelect(settings.favorite(at: groupPath)?.hasPrimaryDestination == true ? "Slots in this deep swipe" : "Slots in this HUD layer",
-                selection: Binding(get: { settings.count(at: groupPath) }, set: { count in
-                var next = settings
-                guard next.resize(to: count, at: groupPath) else {
-                    groupError = "Remove some tiles before choosing fewer slots. Your existing tiles have been kept."; return
-                }
-                _ = save(next)
-            }), values: Array(2...16)) { "\($0) slots" }
+                selection: slotCountBinding, values: Array(2...16)) { "\($0) slots" }
             HStack(spacing: 5) {
                 Button(baseSettings.holdLayers?.first { $0.id == selectedLayerID }?.name ?? "Default") { groupPath = [] }
                     .buttonStyle(.rotaLink)
@@ -765,58 +774,16 @@ struct AppExplorerSettingsView: View {
                 }
             }.font(.subheadline.weight(.medium))
             if !groupPath.isEmpty, settings.favorite(at: groupPath)?.isPureGroup == true {
-                RotaSegmented("HUD layer contents", selection: Binding(get: {
-                    settings.favorite(at: groupPath)?.groupMode ?? .favorites
-                }, set: { mode in
-                    guard let direction = groupPath.last, var group = settings.favorite(at: groupPath) else { return }
-                    group.groupMode = mode
-                    edit { $0.setFavorite(group, at: direction, in: Array(groupPath.dropLast())) }
-                }), options: [
+                RotaSegmented("HUD layer contents", selection: groupModeBinding, options: [
                     RotaOption("Assigned favorites", value: AppExplorerMode.favorites),
                     RotaOption("Recent apps", value: AppExplorerMode.recent),
                     RotaOption("Chrome tabs", value: AppExplorerMode.chromeTabs),
                     RotaOption("Apps & tabs", value: AppExplorerMode.recentAppsAndTabs)])
             }
-            if !compact {
-                visualHUDPreview
-            } else {
-            VStack(spacing: 6) {
-                if settings.count(at: groupPath) != 8 {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
-                        ForEach(ExplorerSlot.slots(settings.count(at: groupPath)), id: \.self) { direction in
-                            if isRecentGroup { recentSlot(direction) } else { slot(direction) }
-                        }
-                    }
-                } else {
-                ForEach(0..<3) { row in
-                    HStack(spacing: 6) {
-                        ForEach(0..<3) { column in
-                            if let direction = grid[row][column] {
-                                if isRecentGroup { recentSlot(direction) }
-                                else { slot(direction) }
-                            }
-                            else {
-                                Button {
-                                    if !groupPath.isEmpty { groupPath.removeLast() }
-                                } label: {
-                                    VStack(spacing: 5) {
-                                        Image(systemName: groupPath.isEmpty ? "safari" : "arrow.uturn.backward")
-                                            .font(.largeTitle).foregroundStyle(.teal)
-                                        Text(groupPath.isEmpty ? (baseSettings.holdLayers?.first { $0.id == selectedLayerID }?.name ?? "Default") : "Back").font(.caption)
-                                    }.frame(maxWidth: .infinity).frame(height: 88).contentShape(Rectangle())
-                                }.buttonStyle(.plain).disabled(groupPath.isEmpty)
-                            }
-                        }
-                    }
-                }
-                }
-            }
-            .coordinateSpace(name: slotSpace)
-            .onPreferenceChange(ExplorerSlotFramesKey.self) { slotFrames = $0 }
-            }
+            visualHUDPreview
             Text(isRecentGroup
                 ? "The active app is outlined on the left. Other recent apps start at top-left and continue clockwise. Any assigned favorites are kept if you switch back. Tap the center in the HUD to go back."
-                : "Click a tile to edit it right there. Drag to rearrange, or choose Send to HUD layer to move it across layers. Preview clicks never launch apps or run actions.")
+                : "Click a tile to choose what it does. Drag to rearrange. Preview clicks never launch anything.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             }
@@ -845,16 +812,7 @@ struct AppExplorerSettingsView: View {
         }
         .sheet(isPresented: $workspaceDetails) {
             VStack(alignment: .trailing, spacing: 12) {
-                ScrollView {
-                    if editingWindowManager { WindowManagerSettingsView(store: store, showCanvas: false) }
-                    else {
-                        AppExplorerSettingsView(store: store, groupPath: groupPath, compact: true,
-                            initialLayerID: selectedLayerID, configurationOverride: configurationOverride,
-                            scopeTitle: scopeTitle, windowManagerOnly: windowManagerOnly, windowApplet: windowApplet,
-                            transferRoot: transferRoot, transferSave: transferSave, transferPrefix: transferPrefix,
-                            windowOwnerPath: windowOwnerPath)
-                    }
-                }
+                ScrollView { WindowManagerSettingsView(store: store, showCanvas: false) }
                 Button("Done") { workspaceDetails = false }.keyboardShortcut(.cancelAction)
             }.padding(24).frame(width: 660, height: 640)
         }
@@ -965,36 +923,13 @@ struct AppExplorerSettingsView: View {
                 selectedLayerID = nil; groupPath = []
             }
         }
-        .sheet(isPresented: Binding(get: { editingApplicationPath != nil }, set: { if !$0 { editingApplicationPath = nil } })) {
-            if let path = editingApplicationPath, let direction = path.last {
-                ExplorerDestinationPicker(direction: direction, onSave: { favorite, application in
-                    var next = settings
-                    guard next.setFavorite(preservingHotkey(favorite, at: path), at: direction, in: Array(path.dropLast())), next.hasValidFavorites else {
-                        groupError = "The destination HUD layer changed. Reopen the picker and try again."
-                        editingApplicationPath = nil
-                        return
-                    }
-                    if let application { ExplorerApplicationCatalog.remember(application) }
-                    guard save(next) else { return }
-                    groupError = nil; editingApplicationPath = nil
-                }, onCancel: { editingApplicationPath = nil })
-            }
-        }
-        .sheet(isPresented: Binding(get: { editingShortcutPath != nil }, set: { if !$0 { editingShortcutPath = nil } })) {
-            if let path = editingShortcutPath, let direction = path.last {
-                let favorite = settings.favorite(at: path)
-                ExplorerShortcutEditor(direction: direction,
-                    name: favorite?.shortcut != nil ? (favorite?.name ?? "") : "",
-                    shortcut: favorite?.shortcut, onSave: { favorite in
-                        var next = settings
-                        guard next.setFavorite(preservingHotkey(favorite, at: path), at: direction, in: Array(path.dropLast())), next.hasValidFavorites else {
-                            groupError = "The destination HUD layer changed. Reopen the shortcut editor and try again."
-                            editingShortcutPath = nil
-                            return
-                        }
-                        guard save(next) else { return }
-                        groupError = nil; editingShortcutPath = nil
-                    }, onCancel: { editingShortcutPath = nil })
+        .sheet(isPresented: Binding(get: { pickingTile != nil }, set: { if !$0 { pickingTile = nil } })) {
+            if let slot = pickingTile {
+                ActionPickerModal(current: .tap(.none), dictionary: dictionary, layers: actionLayers,
+                    destinations: actionDestinations,
+                    onSelect: { assign($0, at: slot); pickingTile = nil },
+                    onSelectBuiltIn: { assign($0, at: slot); pickingTile = nil },
+                    onCancel: { pickingTile = nil; previewEditing = nil })
             }
         }
         .sheet(item: $editingTileBinding) { candidate in
@@ -1050,11 +985,9 @@ struct AppExplorerSettingsView: View {
         .onChange(of: settings) { _, _ in
             while !groupPath.isEmpty && settings.favorites(at: groupPath) == nil { groupPath.removeLast() }
         }
-        .onChange(of: selectedLayerID) { _, _ in groupPath = pendingGroupPath ?? []; pendingGroupPath = nil; groupError = nil; slotDrag = nil; dropTarget = nil; previewDrag = nil; previewEditing = nil }
-        .onChange(of: editingShortcutPath) { _, _ in previewEditing = nil }
+        .onChange(of: selectedLayerID) { _, _ in groupPath = pendingGroupPath ?? []; pendingGroupPath = nil; groupError = nil; previewDrag = nil; previewEditing = nil }
         .onChange(of: editingURLPath) { _, _ in previewEditing = nil }
         .onChange(of: editingGroupPath) { _, _ in previewEditing = nil }
-        .onChange(of: editingApplicationPath) { _, _ in previewEditing = nil }
         .onChange(of: editingTileLayers) { _, _ in previewEditing = nil }
         .onChange(of: tileTransfer != nil) { _, _ in previewEditing = nil }
         .onChange(of: baseSettings.holdLayers) { _, layers in
@@ -1065,131 +998,100 @@ struct AppExplorerSettingsView: View {
             if !ExplorerSlot.slots(count).contains(previewSelection) { previewSelection = .up }
             previewDrag = nil
         }
-        .onDisappear { slotDrag = nil; dropTarget = nil }
     }
 
+    /// The docked inspector and the popover show the same editor: what the tile
+    /// does first, then the one or two things people change, then the rest in a menu.
     private func tilePopover(_ direction: ExplorerSlot, inline: Bool = false) -> AnyView {
         let favorite = favorites.first { $0.direction == direction }
-        return AnyView(VStack(alignment: .leading, spacing: 0) {
+        return AnyView(VStack(alignment: .leading, spacing: 14) {
             HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Edit \(direction.title) tile").font(.headline)
-                    Text(favorite == nil ? "Choose what this tile does" : "Replace or manage its current action")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                Text("\(direction.title) tile").font(.headline)
                 Spacer()
-                Button { previewEditing = nil } label: {
-                    Image(systemName: "xmark.circle.fill")
-                }
-                .buttonStyle(.plain)
-                .help(inline ? "Deselect tile" : "Close tile editor")
-                .accessibilityIdentifier("hud-inspector-deselect")
+                Button { previewEditing = nil } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .help(inline ? "Deselect tile" : "Close tile editor")
+                    .accessibilityLabel(inline ? "Deselect tile" : "Close tile editor")
+                    .accessibilityIdentifier("hud-inspector-deselect")
             }
-            .padding(inline ? 14 : 16)
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
                 TileActionPicker(current: favorite.flatMap(BindingAction.from(favorite:)), name: favorite?.name, icon: {
                     if let favorite { tileAssignmentIcon(favorite) }
                     else { Image(systemName: "plus").foregroundStyle(.teal) }
-                }, onSelect: { selected in
-                    guard let replacement = selected.favorite(at: direction) else { return }
-                    edit { $0.setFavorite(preservingHotkey(replacement, at: groupPath + [direction]), at: direction, in: groupPath) }
-                }, onSelectBuiltIn: { group in
-                    guard groupPath.count < AppExplorerSettings.maximumGroupDepth || (group == .windowManager && !windowManagerOnly) else { return }
-                    let tile = preservingHotkey(baseSettings.builtInTile(group, at: direction, insideWindowManager: windowManagerOnly),
-                        at: groupPath + [direction])
-                    edit { $0.setFavorite(tile, at: direction, in: groupPath) }
-                    previewEditing = nil
-                })
+                }, onSelect: { assign($0, at: direction) }, onSelectBuiltIn: { assign($0, at: direction) })
                 if let selected = favorite.flatMap(BindingAction.from(favorite:)) {
                     Text(selected.description).font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if let favorite {
-                    Button("Assign tap or swipe to this action…") {
-                        guard let assigned = tileBindingAction(favorite, at: direction) else { return }
-                        editingTileBinding = ActionBinding(trigger: BindingTrigger(), action: assigned)
-                    }
-                    .disabled(tileBindingAction(favorite, at: direction) == nil)
-                }
-
-                if let favorite, favorite.bundleID != nil {
+            }
+            if let favorite {
+                if favorite.bundleID != nil {
                     Toggle("Show this app’s windows", isOn: Binding(get: { favorite.showsWindows == true }, set: { enabled in
                         var updated = favorite; updated.showsWindows = enabled
                         edit { $0.setFavorite(updated, at: direction, in: groupPath) }
                     }))
                 }
-
-                if favorite != nil {
-                    Divider().padding(.top, 2)
-                    VStack(alignment: .leading, spacing: 8) {
-                        if let favorite, favorite.isPureGroup {
-                            HStack(spacing: 12) {
-                                Button(favorite.isWindowManager ? "Edit Window Manager…" : "Edit HUD layer…") {
-                                    if favorite.isWindowManager {
-                                        tileLayerSnapshot = favorite
-                                        tileLayerOwnerID = selectedLayerID
-                                        editingTileLayers = groupPath + [direction]
-                                    } else {
-                                        groupPath.append(direction)
-                                        previewEditing = nil
-                                    }
-                                }
-                                Button("Rename…") { editingGroupPath = groupPath + [direction] }
-                            }
-                        } else if let favorite, favorite.supportsHoldLayers && !favorite.hasDeepChoices {
-                            Button("Edit HUD layers…") {
-                                tileLayerSnapshot = favorite
-                                tileLayerOwnerID = selectedLayerID
-                                editingTileLayers = groupPath + [direction]
-                            }
-                        }
-                        if let favorite, favorite.hasPrimaryDestination {
-                            Button(favorite.hasDeepChoices ? "Edit deep swipe options…" : "Add deep swipe options…") {
-                                var updated = favorite
-                                if updated.children == nil { updated.children = [] }
-                                if updated.slotCount == nil { updated.slotCount = 4 }
-                                edit { $0.setFavorite(updated, at: direction, in: groupPath) }
-                                groupPath.append(direction)
-                                previewEditing = nil
-                            }
-                        }
-                        HStack(spacing: 14) {
-                            Button("Send to HUD layer…") {
-                                tileTransfer = ExplorerTileTransfer(snapshot: transferSettings, source: transferPath, slot: direction)
-                            }
-                            RotaMenuButton("Move within this layer", systemImage: "arrow.left.arrow.right", kind: .field) {
-                                ForEach(ExplorerSlot.slots(settings.count(at: groupPath)).filter { $0 != direction }, id: \.self) { target in
-                                    Button(target.title) {
-                                        edit { $0.swapFavorites(from: direction, to: target, in: groupPath) }
-                                        previewEditing = nil
-                                    }
-                                }
-                            }
-                            if !inline {
-                                Spacer()
-                                Button("Remove tile", role: .destructive) {
-                                    edit { $0.setFavorite(nil, at: direction, in: groupPath) }
-                                    previewEditing = nil
-                                }
-                            }
-                        }
-                        if inline {
-                            Button("Remove tile", role: .destructive) {
-                                edit { $0.setFavorite(nil, at: direction, in: groupPath) }
-                                previewEditing = nil
-                            }.accessibilityIdentifier("hud-inspector-remove-tile")
-                        }
+                if favorite.isPureGroup {
+                    Button(favorite.isWindowManager ? "Edit Window Manager…" : "Edit HUD layer…") {
+                        if favorite.isWindowManager { editTileLayers(favorite, at: direction) }
+                        else { groupPath.append(direction); previewEditing = nil }
                     }
-                    .font(.caption)
-                    .controlSize(.small)
+                }
+                HStack(spacing: 8) {
+                    RotaMenuButton("More", systemImage: "ellipsis.circle", kind: .field) { tileCommands(favorite, at: direction) }
+                        .accessibilityIdentifier("hud-inspector-more")
+                    Button("Remove tile", role: .destructive) {
+                        edit { $0.setFavorite(nil, at: direction, in: groupPath) }
+                        previewEditing = nil
+                    }.accessibilityIdentifier("hud-inspector-remove-tile")
                 }
             }
-            .padding(inline ? 14 : 16)
         }
-        .frame(width: inline ? nil : 560, alignment: .leading))
+        .padding(inline ? 14 : 16)
+        .frame(width: inline ? nil : 360, alignment: .leading))
+    }
+
+    private func editTileLayers(_ favorite: AppExplorerFavorite, at direction: ExplorerSlot) {
+        tileLayerSnapshot = favorite
+        tileLayerOwnerID = selectedLayerID
+        editingTileLayers = groupPath + [direction]
+    }
+
+    @ViewBuilder private func tileCommands(_ favorite: AppExplorerFavorite, at direction: ExplorerSlot) -> some View {
+        Button("Assign tap or swipe to this action…") {
+            guard let assigned = tileBindingAction(favorite, at: direction) else { return }
+            editingTileBinding = ActionBinding(trigger: BindingTrigger(), action: assigned)
+        }.disabled(tileBindingAction(favorite, at: direction) == nil)
+        if favorite.isPureGroup {
+            Button("Rename…") { editingGroupPath = groupPath + [direction] }
+        } else if favorite.supportsHoldLayers && !favorite.hasDeepChoices {
+            Button("Edit HUD layers…") { editTileLayers(favorite, at: direction) }
+        }
+        if favorite.url != nil {
+            Button("Edit website and icon…") { editingURLPath = groupPath + [direction] }
+        }
+        if favorite.hasPrimaryDestination {
+            Button(favorite.hasDeepChoices ? "Edit deep swipe options…" : "Add deep swipe options…") {
+                var updated = favorite
+                if updated.children == nil { updated.children = [] }
+                if updated.slotCount == nil { updated.slotCount = 4 }
+                edit { $0.setFavorite(updated, at: direction, in: groupPath) }
+                groupPath.append(direction)
+                previewEditing = nil
+            }
+        }
+        Divider()
+        Menu("Move to") {
+            ForEach(ExplorerSlot.slots(settings.count(at: groupPath)).filter { $0 != direction }, id: \.self) { target in
+                Button(target.title) {
+                    edit { $0.swapFavorites(from: direction, to: target, in: groupPath) }
+                    previewEditing = nil
+                }
+            }
+        }
+        Button("Send to another HUD…") {
+            tileTransfer = ExplorerTileTransfer(snapshot: transferSettings, source: transferPath, slot: direction)
+        }
     }
 
     @ViewBuilder private func tileAssignmentIcon(_ favorite: AppExplorerFavorite) -> some View {
@@ -1212,229 +1114,6 @@ struct AppExplorerSettingsView: View {
         }
     }
 
-    private func slot(_ direction: ExplorerSlot, editingPreview: Bool = false) -> some View {
-        let favorite = favorites.first { $0.direction == direction }
-        let icon = Self.applicationIcon(for: favorite)
-        return VStack(spacing: 5) {
-            HStack {
-                Text(direction.title).font(.caption).foregroundStyle(.secondary)
-                Spacer(minLength: 4)
-                RotaMenuButton("Edit \(direction.title) slot", systemImage: "ellipsis", kind: .icon) {
-                    if let favorite, favorite.supportsHoldLayers && !favorite.hasDeepChoices {
-                        Button(favorite.isWindowManager ? "Edit Window Manager layer…" : "Edit HUD layers…") {
-                            tileLayerSnapshot = favorite
-                            tileLayerOwnerID = selectedLayerID
-                            editingTileLayers = groupPath + [direction]
-                        }
-                        Divider()
-                    }
-                    if favorite?.isPureGroup == true {
-                        if favorite?.isWindowManager != true { Button("Edit HUD layer…") { groupPath.append(direction) } }
-                        Button("Rename HUD layer…") { editingGroupPath = groupPath + [direction] }
-                    } else {
-                        assignmentMenu(direction, favorite: favorite)
-                        if let favorite, favorite.hasPrimaryDestination {
-                            Button(favorite.hasDeepChoices ? "Edit deep swipe options…" : "Add deep swipe options…") {
-                                var updated = favorite
-                                if updated.children == nil { updated.children = []; updated.slotCount = 4 }
-                                edit { $0.setFavorite(updated, at: direction, in: groupPath) }
-                                groupPath.append(direction)
-                            }
-                        }
-                    }
-                    if favorite != nil {
-                        Divider()
-                        Button("Send to HUD layer…") {
-                            tileTransfer = ExplorerTileTransfer(snapshot: transferSettings, source: transferPath, slot: direction)
-                        }
-                        Menu("Move within this layer") {
-                            ForEach(ExplorerSlot.slots(settings.count(at: groupPath)).filter { $0 != direction }, id: \.self) { target in
-                                Button(target.title) { edit { $0.swapFavorites(from: direction, to: target, in: groupPath) } }
-                            }
-                        }
-                    }
-                }
-            }.padding(.horizontal, 10)
-            if let favorite {
-                Label {
-                    Text(favorite.shortcut.flatMap { key in
-                        store.settings.resolvedHotkeyDictionary.label(for: key).map { _ in store.settings.resolvedHotkeyDictionary.title(for: key) }
-                    } ?? favorite.name).lineLimit(2)
-                } icon: {
-                    if let icon {
-                        Image(nsImage: icon).resizable().renderingMode(.original)
-                            .scaledToFit().frame(width: 16, height: 16)
-                    } else if let action = favorite.action {
-                        Image(systemName: action.symbol).foregroundStyle(.teal).frame(width: 16, height: 16)
-                    } else if favorite.shortcut != nil {
-                        Image(systemName: "keyboard").foregroundStyle(.teal).frame(width: 16, height: 16)
-                    } else if let placement = favorite.windowPlacement {
-                        WindowTileIcon(direction: placement.direction, layout: placement.layout).frame(width: 24, height: 24)
-                    } else if favorite.isWindowManager {
-                        Image(systemName: "rectangle.split.2x2").foregroundStyle(.teal).frame(width: 16, height: 16)
-                    } else if favorite.url != nil {
-                        WebsiteFavicon(url: favorite.resolvedWebURL, size: 16, symbolName: favorite.iconSymbol)
-                    } else {
-                        Image(systemName: favorite.isRecentGroup ? "clock.arrow.circlepath" : (favorite.isGroup ? "folder.fill" : (favorite.url != nil ? "globe" : "app")))
-                            .frame(width: 16, height: 16)
-                    }
-                }.padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 24)
-                    .contentShape(Rectangle())
-                    .opacity(slotDrag?.source == direction ? 0.5 : 1)
-                    .overlay(GeometryReader { proxy in
-                        let frame = proxy.frame(in: .named(slotSpace))
-                        ExplorerSlotDragHandle(onChanged: { point in
-                            updateSlotDrag(from: direction, at: CGPoint(x: frame.minX + point.x, y: frame.minY + point.y))
-                        }, onEnded: { point in
-                            finishSlotDrag(at: CGPoint(x: frame.minX + point.x, y: frame.minY + point.y))
-                        }, onCancel: { slotDrag = nil; dropTarget = nil }, onClick: { if compact && !editingPreview { previewEditing = direction } })
-                            .allowsHitTesting(!editingPreview)
-                    })
-                    .help("Drag \(favorite.name) to move or swap slots")
-                    .accessibilityIdentifier("explorer-slot-\(direction.rawValue)")
-            } else {
-                Text("Empty slot").font(.caption).foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity, minHeight: 24)
-                    .contentShape(Rectangle()).onTapGesture { if compact && !editingPreview { previewEditing = direction } }
-            }
-            if favorite != nil {
-                HStack(spacing: 12) {
-                    if favorite?.isGroup == true {
-                        Button(favorite?.hasDeepChoices == true ? "Edit deep swipe" : "Edit HUD layer") {
-                            if let favorite, favorite.isWindowManager {
-                                tileLayerSnapshot = favorite
-                                tileLayerOwnerID = selectedLayerID
-                                editingTileLayers = groupPath + [direction]
-                            } else { groupPath.append(direction) }
-                        }
-                    }
-                    Button("Remove") {
-                        if favorite?.isPureGroup == true { removingGroupPath = groupPath + [direction] }
-                        else { edit { $0.setFavorite(nil, at: direction, in: groupPath) } }
-                    }
-                }.font(.caption2).buttonStyle(.rotaLink)
-            }
-        }.frame(maxWidth: .infinity).frame(height: 88)
-            .popover(isPresented: Binding(get: { compact && !editingPreview && previewEditing == direction }, set: { if !$0 { previewEditing = nil } })) {
-                tilePopover(direction)
-            }
-            .background(dropTarget == direction ? Color.teal.opacity(0.14) : Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(dropTarget == direction ? Color.teal : .clear, lineWidth: 2))
-            .background(GeometryReader { proxy in
-                Color.clear.preference(key: ExplorerSlotFramesKey.self, value: [direction: proxy.frame(in: .named(slotSpace))])
-            })
-    }
-
-    /// SwiftUI Menu, Button and Toggle render as native macOS menu controls.
-    /// Shared by Settings and the HUD's inline editor.
-    @ViewBuilder private func assignmentMenu(_ direction: ExplorerSlot, favorite: AppExplorerFavorite?) -> some View {
-        Menu {
-            Button(favorite?.shortcut != nil ? "Edit action…" : "Assign macro or keystroke…", systemImage: "keyboard") {
-                editingShortcutPath = groupPath + [direction]
-            }
-        } label: { Label("Actions", systemImage: "keyboard") }
-        Menu {
-            Button("Choose app…", systemImage: "app") { editingApplicationPath = groupPath + [direction] }
-            Button(favorite?.url != nil ? "Edit URL…" : "Open URL…", systemImage: "globe") { editingURLPath = groupPath + [direction] }
-            Button("Import Chrome or Safari bookmarks…", systemImage: "book.closed") {
-                importingBookmarks = true
-            }
-            .disabled(generatedBuiltIn != nil || isRecentGroup || availableBookmarkSlots.isEmpty)
-            if let favorite, favorite.bundleID != nil {
-                Divider()
-                Toggle("Show this app’s windows", isOn: Binding(get: { favorite.showsWindows == true }, set: { enabled in
-                    var updated = favorite; updated.showsWindows = enabled
-                    edit { $0.setFavorite(updated, at: direction, in: groupPath) }
-                }))
-            }
-        } label: { Label("App launches", systemImage: "app") }
-        // Built-in HUDs are assigned in one place only: the tile's action picker.
-        Divider()
-        Menu {
-            Menu("Resize window") {
-                windowActionButton(.maximize, at: direction)
-                Divider()
-                ForEach(ExplorerWindowLayout.allCases, id: \.self) { layout in
-                    Menu(layout.title) {
-                        ForEach(SwipeDirection.allCases, id: \.self) { placementDirection in
-                            let placement = ExplorerWindowPlacement(direction: placementDirection, layout: layout)
-                            Button(placement.title) {
-                                edit { $0.setFavorite(preservingHotkey(AppExplorerFavorite(direction: direction, name: placement.title,
-                                    windowPlacement: placement), at: groupPath + [direction]), at: direction, in: groupPath) }
-                            }
-                        }
-                    }
-                }
-            }
-            Menu("Full screen") {
-                windowActionButton(.toggleFullScreen, at: direction)
-                windowActionButton(.exitFullScreen, at: direction)
-            }
-            Divider()
-            windowActionButton(.minimize, at: direction)
-            windowActionButton(.closeWindow, at: direction)
-        } label: { Label("Window management", systemImage: "macwindow") }
-        Menu {
-            ForEach(AppExplorerAction.macOSCommands, id: \.self) { action in
-                windowActionButton(action, at: direction)
-            }
-        } label: { Label("Mac commands", systemImage: "macbook") }
-        Menu("Media actions") {
-            ForEach(ExplorerMediaAction.allCases, id: \.self) { media in mediaActionButton(media, at: direction) }
-        }
-        Button("Media controls", systemImage: "speaker.wave.2.fill") {
-            edit { $0.setFavorite(preservingHotkey(AppExplorerFavorite(direction: direction, name: "Media Controls", action: .mediaControls),
-                at: groupPath + [direction]), at: direction, in: groupPath) }
-        }
-    }
-
-    private func mediaActionButton(_ media: ExplorerMediaAction, at direction: ExplorerSlot, closeEditor: Bool = false) -> some View {
-        Button(media.title, systemImage: media.symbol) {
-            guard let favorite = BindingAction.media(media).favorite(at: direction) else { return }
-            edit { $0.setFavorite(preservingHotkey(favorite, at: groupPath + [direction]), at: direction, in: groupPath) }
-            if closeEditor { previewEditing = nil }
-        }
-    }
-
-    private func windowActionButton(_ action: AppExplorerAction, at direction: ExplorerSlot, closeEditor: Bool = false) -> some View {
-        Button(action.title, systemImage: action.symbol) {
-            edit { $0.setFavorite(preservingHotkey(AppExplorerFavorite(direction: direction, name: action.title, action: action),
-                at: groupPath + [direction]), at: direction, in: groupPath) }
-            if closeEditor { previewEditing = nil }
-        }.help(action.description)
-    }
-
-    private func updateSlotDrag(from source: ExplorerSlot, at point: CGPoint) {
-        if slotDrag == nil { slotDrag = ExplorerSlotDrag(source: source, path: groupPath, settings: settings) }
-        guard let drag = slotDrag, drag.path == groupPath, drag.snapshot == settings else {
-            dropTarget = nil
-            return
-        }
-        let target = slotFrames.first { $0.value.contains(point) }?.key
-        dropTarget = target == source ? nil : target
-    }
-
-    private func finishSlotDrag(at point: CGPoint) {
-        defer { slotDrag = nil; dropTarget = nil }
-        guard let drag = slotDrag,
-              let target = slotFrames.first(where: { $0.value.contains(point) })?.key else { return }
-        var next = settings
-        guard drag.apply(to: target, in: groupPath, settings: &next) else { return }
-        guard save(next) else { return }
-        groupError = nil
-    }
-
-    private func recentSlot(_ direction: ExplorerSlot) -> some View {
-        let order = ExplorerSlot.slots(settings.count(at: groupPath)).sorted { ($0.angle + 180).truncatingRemainder(dividingBy: 360) < ($1.angle + 180).truncatingRemainder(dividingBy: 360) }
-        let rank = (order.firstIndex(of: direction) ?? 0) + 1
-        return VStack(spacing: 5) {
-            Text(direction.title).font(.caption).foregroundStyle(.secondary)
-            Text("\(rank)").font(.title2.weight(.semibold)).foregroundStyle(.teal)
-            Text(rank == 1 ? "Active app" : "Recent app \(rank - 1)").font(.caption)
-        }.frame(maxWidth: .infinity).frame(height: 88)
-            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
-    }
-
     @discardableResult private func saveBase(_ settings: AppExplorerSettings) -> Bool {
         if let configurationOverride {
             configurationOverride.wrappedValue = settings
@@ -1442,7 +1121,7 @@ struct AppExplorerSettingsView: View {
                 groupError = "Not saved: the tile moved or the full Explorer configuration exceeds its nesting or slot limits."
                 return false
             }
-        } else { store.settings.appExplorer = settings }
+        } else { store.editHUD(settings) }
         return true
     }
 
@@ -1603,7 +1282,6 @@ struct AppExplorerSettingsView: View {
     }
 }
 
-/// Gives first-click tile actions equal visual weight while keeping native menu behavior.
 enum HUDWorkspaceFocus: Hashable {
     case hud, defaultTaps, swipes, calibration, builtInDefault(ExplorerReservedGroup)
 }
@@ -1678,9 +1356,9 @@ extension AppExplorerSettingsView {
                                 .help("Tap and swipe actions used whenever no HUD is open")
                         }
                         if showsSwipes {
-                            navigatorRow("Swipes", symbol: "hand.draw", selected: workspaceFocus == .swipes,
+                            navigatorRow("Swipes & feedback", symbol: "hand.draw", selected: workspaceFocus == .swipes,
                                 id: "hud-swipes") { workspaceFocus = .swipes; previewEditing = nil }
-                                .help("Which way one-finger tile selection and two-finger HUD navigation go")
+                                .help("Swipe directions, animation and pointer placement for every HUD")
                         }
                         if calibration != nil {
                             navigatorRow("Calibration", symbol: "waveform.path.ecg", selected: workspaceFocus == .calibration,
@@ -1817,38 +1495,22 @@ extension AppExplorerSettingsView {
                     }.buttonStyle(.rotaLink).lineLimit(1).disabled(index == groupPath.count - 1)
                 }
                 Spacer(minLength: 8)
-                Button { showingWorkspaceOptions.toggle() } label: { Label("HUD options", systemImage: "gearshape") }
-                    .buttonStyle(.rotaIcon)
-                    .help("HUD appearance and navigation")
-                    .accessibilityLabel("HUD appearance and navigation")
-                    .accessibilityIdentifier("hud-workspace-options")
-                    .popover(isPresented: $showingWorkspaceOptions, arrowEdge: .bottom) { workspaceOptionsForm }
+                HUDUndoButtons(store: store)
             }
             .font(.callout)
             .padding(.horizontal, 14).padding(.top, 10)
-            .accessibilityIdentifier("hud-workspace-location")
-            if editingWindowManager { windowWorkspace.padding(.horizontal, 10) }
+            .accessibilityElement(children: .contain).accessibilityIdentifier("hud-workspace-location")
+            if editingWindowManager { windowWorkspace }
             else { visualHUDPreview.frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
     }
 
-    private var workspaceOptionsForm: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("HUD options").font(.headline)
-            Toggle("Animate HUD feedback", isOn: animationBinding)
-            Toggle("Put mouse in center of selected app", isOn: centerCursorBinding)
-            Text("Swipe directions live under Taps & swipes › Swipes.").font(.caption).foregroundStyle(.secondary)
-        }
-        .padding(16).frame(width: 340)
-        .accessibilityIdentifier("hud-workspace-options-form")
-    }
-
-    /// Taps & swipes › Swipes: the one place that decides which way swipes go.
+    /// Taps & swipes › Swipes & feedback: how every HUD responds.
     private var swipesPane: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 5) {
-                Text("Swipes").font(.system(size: 24, weight: .semibold))
-                Text("Which way the HUD responds to a swipe. Changes apply to every HUD at once.")
+                Text("Swipes & feedback").font(.system(size: 24, weight: .semibold))
+                Text("How every HUD responds.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             RotaCard("One-finger tile selection", systemImage: "hand.point.up.left") {
@@ -1877,6 +1539,14 @@ extension AppExplorerSettingsView {
                     Text("Gestures you assigned explicitly in Default taps keep their own actions.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+            }
+            RotaCard("Feedback", systemImage: "sparkles") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle("Animate HUD feedback", isOn: animationBinding)
+                        .accessibilityIdentifier("hud-animate-feedback")
+                    Toggle("Put mouse in center of selected app", isOn: centerCursorBinding)
+                        .accessibilityIdentifier("hud-center-cursor")
+                }.toggleStyle(.rotaSwitch)
             }
         }
         .frame(maxWidth: 560, alignment: .leading)
@@ -1933,25 +1603,6 @@ extension AppExplorerSettingsView {
                         showsTitle: false, fill: true)
                     .help("Where this HUD sits around Main HUD for two-finger navigation. Choosing an occupied spot swaps the two HUDs.")
                 }
-                inspectorField("Computers") {
-                    let onlyHere = Binding(get: { !(layer.computers ?? []).isEmpty },
-                        set: { only in
-                            var next = baseSettings
-                            guard let index = next.holdLayers?.firstIndex(where: { $0.id == layer.id }) else { return }
-                            next.holdLayers![index].computers = only ? [ExplorerHoldLayer.thisComputer] : nil
-                            saveBase(next)
-                        })
-                    VStack(alignment: .leading, spacing: 4) {
-                        Toggle("Only on this Mac", isOn: onlyHere).toggleStyle(.rotaCheckbox)
-                            .accessibilityIdentifier("hud-layer-only-this-mac")
-                        let others = (layer.computers ?? []).filter { $0 != ExplorerHoldLayer.thisComputer }
-                        Text(onlyHere.wrappedValue
-                             ? (layer.isOnThisComputer ? "Shown on \(ExplorerHoldLayer.thisComputer)" : "Shown only on " + others.joined(separator: ", ") + "; hidden here")
-                             : "Shown on every Mac you sync to.")
-                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    .accessibilityIdentifier("hud-inspector-position")
-                }
                 inspectorField("Type") {
                     RotaSelect("Type", selection: Binding(get: { layer.builtIn }, set: { kind in
                         if kind != nil && !layer.favorites.isEmpty { pendingConversion = kind; confirmingConversion = true }
@@ -1961,6 +1612,22 @@ extension AppExplorerSettingsView {
                         showsTitle: false, fill: true)
                     .help("Turn this HUD into a built-in HUD. Its position, name and hotkeys are kept.")
                     .accessibilityIdentifier("hud-inspector-type")
+                }
+                let limited = !(layer.computers ?? []).isEmpty
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Only on this Mac", isOn: Binding(get: { limited }, set: { only in
+                        var next = baseSettings
+                        guard let index = next.holdLayers?.firstIndex(where: { $0.id == layer.id }) else { return }
+                        next.holdLayers![index].computers = only ? [ExplorerHoldLayer.thisComputer] : nil
+                        saveBase(next)
+                    }))
+                    .toggleStyle(.rotaCheckbox)
+                    .help("Off: this HUD is shown on every Mac you sync to.")
+                    .accessibilityIdentifier("hud-layer-only-this-mac")
+                    if limited && !layer.isOnThisComputer {
+                        Text("Shown only on \((layer.computers ?? []).joined(separator: ", ")); hidden here")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             } else if let group = settings.favorite(at: groupPath), let direction = groupPath.last {
                 let path = groupPath
@@ -1977,22 +1644,12 @@ extension AppExplorerSettingsView {
                     .fixedSize(horizontal: false, vertical: true)
             } else if !editingWindowManager {
                 inspectorField("Slots") {
-                    RotaSelect("Slots", selection: Binding(get: { settings.count(at: groupPath) }, set: { count in
-                        var next = settings
-                        guard next.resize(to: count, at: groupPath) else {
-                            groupError = "Remove some tiles before choosing fewer slots. Your existing tiles have been kept."; return
-                        }
-                        _ = save(next)
-                    }), values: Array(2...16), showsTitle: false, fill: true) { "\($0) slots" }
+                    RotaSelect("Slots", selection: slotCountBinding, values: Array(2...16), showsTitle: false, fill: true) { "\($0) slots" }
                         .accessibilityIdentifier("hud-workspace-slots")
                 }
                 if !groupPath.isEmpty, settings.favorite(at: groupPath)?.isPureGroup == true {
                     inspectorField("Contents") {
-                        RotaSelect("Contents", selection: Binding(get: { settings.favorite(at: groupPath)?.groupMode ?? .favorites }, set: { mode in
-                            guard let direction = groupPath.last, var group = settings.favorite(at: groupPath) else { return }
-                            group.groupMode = mode
-                            edit { $0.setFavorite(group, at: direction, in: Array(groupPath.dropLast())) }
-                        }), options: [
+                        RotaSelect("Contents", selection: groupModeBinding, options: [
                             RotaOption("Assigned tiles", value: AppExplorerMode.favorites),
                             RotaOption("Recent apps", value: AppExplorerMode.recent),
                             RotaOption("Chrome tabs", value: AppExplorerMode.chromeTabs),
@@ -2002,11 +1659,7 @@ extension AppExplorerSettingsView {
             }
             Divider()
             VStack(alignment: .leading, spacing: 8) {
-                Button("Hotkeys & gestures…", systemImage: "keyboard") {
-                    if !groupPath.isEmpty { openGroupHotkeys() }
-                    else if let layer = selectedHoldLayer { creatingLayer = false; editingLayer = layer }
-                    else { editingDefaultLayer = true }
-                }
+                Button("Hotkeys & gestures…", systemImage: "keyboard") { openHUDActions() }
                 .accessibilityIdentifier("hud-visual-actions")
                 .help("Hold key, tap and swipe assignments for this HUD's actions")
                 if editingWindowManager {
@@ -2029,7 +1682,7 @@ extension AppExplorerSettingsView {
             .buttonStyle(.rotaGhost)
             if generatedBuiltIn == nil && !editingWindowManager {
                 Text(isRecentGroup ? "Recent apps fill these tiles at runtime." :
-                    "Click a tile to edit it here. Drag tiles to swap them. Clicks in the preview never launch anything.")
+                    "Click a tile to choose what it does. Drag tiles to swap them. Nothing launches from this preview.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -2039,7 +1692,7 @@ extension AppExplorerSettingsView {
             Button("Cancel", role: .cancel) { pendingConversion = nil }
         } message: { kind in
             let count = selectedHoldLayer?.favorites.count ?? 0
-            Text("Converting to \(kind.title) permanently erases the \(count) tile\(count == 1 ? "" : "s") in this HUD. Its position, name and hotkeys are kept.")
+            Text("Converting to \(kind.title) erases the \(count) tile\(count == 1 ? "" : "s") in this HUD. Its position, name and hotkeys are kept. You can undo this.")
         }
     }
 
@@ -2080,11 +1733,12 @@ extension AppExplorerSettingsView {
             HStack {
                 Label(group.title, systemImage: group.symbol).font(.title3.weight(.semibold))
                 Spacer()
+                HUDUndoButtons(store: store)
                 if group == .windowManager {
                     Button("Restore original…") { restoringDefaultWindow = true }
                 }
             }
-            Text("Built-in default · \(group.summary) New \(group.title) HUDs and tiles start from this layout.")
+            Text("Built-in default · \(group.summary) New \(group.title) HUDs and tiles start from this layout; existing ones keep theirs.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 if group == .windowManager { WindowManagerSettingsView(store: store) }
@@ -2097,7 +1751,7 @@ extension AppExplorerSettingsView {
         .confirmationDialog("Restore the original Window Manager?", isPresented: $restoringDefaultWindow) {
             Button("Restore original", role: .destructive) {
                 var next = store.settings.appExplorer ?? AppExplorerSettings()
-                next.windowManager = nil; store.settings.appExplorer = next
+                next.windowManager = nil; store.editHUD(next)
             }
         } message: { Text("This resets the shared Window Manager layout and its custom bindings.") }
     }
@@ -2125,41 +1779,6 @@ private struct HUDInspectorNameField: View {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 512, trimmed != name else { draft = name; return }
         onCommit(trimmed)
-    }
-}
-
-private struct ExplorerTileActionLabel: View {
-    let title: String
-    let detail: String
-    let systemImage: String
-    var compact = false
-    var showsMenu = false
-
-    var body: some View {
-        HStack(spacing: 11) {
-            Image(systemName: systemImage)
-                .font(.system(size: 17, weight: .medium))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 28, height: 28)
-                .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary)
-                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer(minLength: 4)
-            Image(systemName: showsMenu ? "chevron.down" : "arrow.right")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.tertiary)
-        }
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, minHeight: compact ? 52 : 62, alignment: .leading)
-        .contentShape(Rectangle())
-        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(Color.primary.opacity(0.09))
-        }
     }
 }
 
@@ -2241,67 +1860,6 @@ struct ExplorerTileTransferEditor: View {
     }
 }
 
-private struct ExplorerSlotFramesKey: PreferenceKey {
-    static let defaultValue: [ExplorerSlot: CGRect] = [:]
-    static func reduce(value: inout [ExplorerSlot: CGRect], nextValue: () -> [ExplorerSlot: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
-    }
-}
-
-private struct ExplorerSlotDragHandle: NSViewRepresentable {
-    var onChanged: (CGPoint) -> Void
-    var onEnded: (CGPoint) -> Void
-    var onCancel: () -> Void
-    var onClick: () -> Void = {}
-
-    func makeNSView(context: Context) -> ExplorerSlotDragView { ExplorerSlotDragView() }
-    func updateNSView(_ view: ExplorerSlotDragView, context: Context) {
-        view.onChanged = onChanged; view.onEnded = onEnded; view.onCancel = onCancel; view.onClick = onClick
-    }
-}
-
-// Native mouse capture keeps a drag attached to its original label as it crosses
-// the grid. Menu buttons remain separate, so pressing a label never opens a menu.
-private final class ExplorerSlotDragView: NSView {
-    var onChanged: (CGPoint) -> Void = { _ in }
-    var onEnded: (CGPoint) -> Void = { _ in }
-    var onCancel: () -> Void = {}
-    var onClick: () -> Void = {}
-    private var start: CGPoint?
-    private var dragging = false
-    override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { true }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
-    override func mouseDown(with event: NSEvent) {
-        start = event.locationInWindow
-        dragging = false
-        window?.makeFirstResponder(self)
-    }
-    override func mouseDragged(with event: NSEvent) {
-        guard let start else { return }
-        let point = event.locationInWindow
-        guard dragging || hypot(point.x - start.x, point.y - start.y) >= 6 else { return }
-        dragging = true
-        onChanged(convert(point, from: nil))
-    }
-    override func mouseUp(with event: NSEvent) {
-        guard start != nil else { return }
-        let commit = dragging
-        start = nil; dragging = false
-        if commit { onEnded(convert(event.locationInWindow, from: nil)) }
-        else { onCancel(); onClick() }
-    }
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { start = nil; dragging = false; onCancel() }
-        else { super.keyDown(with: event) }
-    }
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if newWindow == nil, start != nil { start = nil; dragging = false; onCancel() }
-        super.viewWillMove(toWindow: newWindow)
-    }
-}
-
 /// Uses the actual HUD view and entry mapping; only its callbacks are different.
 /// No controller, input monitor, app activation, or keyboard posting is started.
 struct HUDWorkspaceViewportAnchors: PreferenceKey {
@@ -2334,6 +1892,7 @@ struct ExplorerHUDSettingsPreview: View {
     var editorPopover = true
     var workspace = false
     @StateObject private var model = ExplorerModel()
+    @State private var neighborHUDs: [HUDCarouselPreview] = []
     @State private var chromePreviewTabs: [ChromeRecentTab] = []
     @State private var chromeLoadedKey: String?
 
@@ -2352,22 +1911,30 @@ struct ExplorerHUDSettingsPreview: View {
         // Keep the fixed orbit canvas from imposing its 950-point ideal width
         // on the settings scroll view. The selected HUD stays at viewport center.
         GeometryReader { viewport in
+            refreshing(wheel(in: viewport.size))
+                .position(x: viewport.size.width / 2, y: viewport.size.height / 2)
+        }
+        .frame(height: workspace ? nil : 850)
+        .anchorPreference(key: HUDWorkspaceViewportAnchors.self, value: .bounds) { workspace ? [$0] : [] }
+        .clipped()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("HUD layout workspace")
+        .accessibilityIdentifier(workspace ? "hud-workspace" : "hud-orbit-workspace")
+    }
+
+    private func wheel(in viewport: CGSize) -> some View {
         AppExplorerView(model: model, onSelect: { slot in
             if !model.showingRecents { selection = slot; if editor != nil { editingTile.wrappedValue = slot } }
         }, onCancel: {}, onBack: onBack, isPreview: true, settingsWorkspace: workspace,
-            onPreviewLayer: onSelectLayer.map { select in { id in
-                guard let node = rootSettings?.hudMap(includingUnavailable: true).first(where: { $0.id == id }) else { return }
-                editingTile.wrappedValue = nil
-                select(node.layerID)
-            } },
             previewEmptyPositions: onAddLayer == nil ? [] : HUDLayerPosition.allCases.filter {
                 !(rootSettings?.resolvedHUDPositions.values.contains($0) ?? true)
             },
             previewOrigin: rootSettings?.hudMap(includingUnavailable: true).first { $0.layerID == selectedLayerID }?.point ?? .zero,
-            previewViewportSize: viewport.size,
+            previewViewportSize: viewport,
             onPreviewAddLayer: onAddLayer,
             onPreviewDrag: { source, target in editingTile.wrappedValue = nil; model.selected = target; onDrag(source, target) },
-            onPreviewDrop: { source, target in onDrop(source, target); model.selected = selection })
+            onPreviewDrop: { source, target in onDrop(source, target); model.selected = editingTile.wrappedValue })
+            .background { neighbors(in: viewport).offset(y: workspace ? 0 : -38) }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("hud-layout-preview")
             .overlayPreferenceValue(ExplorerTileAnchors.self) { anchors in
@@ -2382,19 +1949,24 @@ struct ExplorerHUDSettingsPreview: View {
                     }
                 }
             }
-            .onAppear(perform: refresh)
+    }
+
+    private func refreshing(_ content: some View) -> some View {
+        content
+            .onAppear { refresh(); refreshNeighbors() }
             .onChange(of: settings) { _, _ in refresh() }
             .onChange(of: theme) { _, _ in refresh() }
-            .onChange(of: dictionary) { _, _ in refresh() }
+            .onChange(of: dictionary) { _, _ in refresh(); refreshNeighbors() }
             .onChange(of: groupPath) { _, _ in refresh() }
             .onChange(of: layerName) { _, _ in refresh() }
-            .onChange(of: rootSettings) { _, _ in refresh() }
-            .onChange(of: selectedLayerID) { _, _ in refresh() }
+            .onChange(of: rootSettings) { _, _ in refresh(); refreshNeighbors() }
+            .onChange(of: selectedLayerID) { _, _ in refresh(); refreshNeighbors() }
             .onChange(of: liveEntries) { _, _ in refresh() }
             .onChange(of: liveMessage) { _, _ in refresh() }
             .onChange(of: chromePreviewTabs) { _, _ in refresh() }
             .onChange(of: chromeLoadedKey) { _, _ in refresh() }
-            .onChange(of: selection) { _, selected in model.selected = selected }
+            // The lens marks the tile being edited; nothing is lit while browsing.
+            .onChange(of: editingTile.wrappedValue) { _, slot in if !model.showingRecents { model.selected = slot } }
             .task(id: chromePreviewKey) {
                 guard let key = chromePreviewKey else { return }
                 let provider = chromeTabsProvider
@@ -2403,14 +1975,6 @@ struct ExplorerHUDSettingsPreview: View {
                 chromePreviewTabs = ChromeTabRecency.shared.ranked(tabs)
                 chromeLoadedKey = key
             }
-            .position(x: viewport.size.width / 2, y: viewport.size.height / 2)
-        }
-        .frame(height: workspace ? nil : 850)
-        .anchorPreference(key: HUDWorkspaceViewportAnchors.self, value: .bounds) { workspace ? [$0] : [] }
-        .clipped()
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("HUD layout workspace")
-        .accessibilityIdentifier(workspace ? "hud-workspace" : "hud-orbit-workspace")
     }
 
     private func refresh() {
@@ -2419,7 +1983,6 @@ struct ExplorerHUDSettingsPreview: View {
         model.mode = .favorites
         model.slotCount = settings.count(at: groupPath)
         model.layerName = layerName
-        refreshCarousel()
         model.groupNames = groupPath.indices.compactMap { settings.favorite(at: Array(groupPath.prefix($0 + 1)))?.name }
         model.groupDirections = groupPath
         model.groupSlotCounts = groupPath.indices.map { settings.count(at: Array(groupPath.prefix($0))) }
@@ -2427,7 +1990,7 @@ struct ExplorerHUDSettingsPreview: View {
         let chrome = settings.favorite(at: groupPath)?.isChromeTabsGroup == true || builtIn == .chromeTabs
         let places = mixed(builtIn)
         model.showingRecents = settings.favorite(at: groupPath)?.isDynamicGroup == true || builtIn == .recentApps || chrome || places || liveEntries != nil
-        model.selected = model.showingRecents ? nil : selection
+        model.selected = model.showingRecents ? nil : editingTile.wrappedValue
         if model.showingRecents {
             if let liveEntries {
                 model.entries = liveEntries
@@ -2482,15 +2045,150 @@ struct ExplorerHUDSettingsPreview: View {
         }
     }
 
-    private func refreshCarousel() {
-        guard let rootSettings else {
-            model.carouselPreviews = []
-            return
-        }
-        model.carouselPreviews = HUDCarouselPreview.makeMap(rootSettings.hudMap(includingUnavailable: true),
+    /// The other HUDs, around the one being edited. The live HUD draws each as
+    /// a complete wheel; at a quarter of the size a single drawing is enough.
+    private func neighbors(in viewport: CGSize) -> some View {
+        ZStack {
+            ForEach(neighborHUDs) { preview in
+                if let place = HUDMapFace.placement(preview.offset, in: viewport) {
+                    Button {
+                        editingTile.wrappedValue = nil
+                        onSelectLayer?(UUID(uuidString: preview.id))
+                    } label: {
+                        HUDMapFace(preview: preview, diameter: place.diameter).equatable()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Edit \(preview.name)")
+                    .accessibilityIdentifier("hud-preview-layer-\(preview.id)")
+                    .help("Click to edit \(preview.name)")
+                    .offset(place.offset)
+                }
+            }
+        }.allowsHitTesting(onSelectLayer != nil).accessibilityHidden(onSelectLayer == nil)
+    }
+
+    private func refreshNeighbors() {
+        guard let rootSettings else { neighborHUDs = []; return }
+        neighborHUDs = HUDCarouselPreview.makeMap(rootSettings.hudMap(includingUnavailable: true),
             activeLayerID: selectedLayerID) {
                 AppExplorerController.makeEntry($0, depth: 0, dictionary: dictionary)
             }
+    }
+}
+
+/// A neighbouring HUD on the settings map: the Air wheel, its tile icons and the
+/// HUD's name in the hub, where the live wheel has its close button.
+struct HUDMapFace: View, Equatable {
+    let preview: HUDCarouselPreview
+    let diameter: CGFloat
+    /// The wheel's own coordinate space, shared with ExplorerStarburstLayout.
+    private static let wheel = 304.0
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.diameter == rhs.diameter && lhs.preview.name == rhs.preview.name &&
+            lhs.preview.slotCount == rhs.preview.slotCount && lhs.preview.entries == rhs.preview.entries
+    }
+
+    /// Adjacent HUDs stay completely inside the canvas, on the same spots as the
+    /// Add HUD circles, so each one can be seen and clicked. HUDs further away
+    /// keep their map position; nil means outside the canvas, so nothing is drawn.
+    static func placement(_ offset: HUDMapPoint, in viewport: CGSize) -> (diameter: CGFloat, offset: CGSize)? {
+        let projection = HUDMapProjection(x: Double(offset.x), y: Double(offset.y))
+        var diameter = CGFloat(286 * projection.scale)
+        var x = CGFloat(projection.offsetX), y = CGFloat(projection.offsetY)
+        if abs(offset.x) <= 1, abs(offset.y) <= 1 {
+            if offset.x == 0 { diameter = min(diameter, max(44, viewport.height / 2 - 155 - 16)) }
+            if offset.y == 0 { diameter = min(diameter, max(44, viewport.width / 2 - 209 - 16)) }
+            let limitX = max(0, viewport.width / 2 - diameter / 2 - 8)
+            let limitY = max(0, viewport.height / 2 - diameter / 2 - 8)
+            x = min(limitX, max(-limitX, x)); y = min(limitY, max(-limitY, y))
+        }
+        guard abs(x) - diameter / 2 < viewport.width / 2, abs(y) - diameter / 2 < viewport.height / 2 else { return nil }
+        return (diameter, CGSize(width: x, height: y))
+    }
+
+    private var scale: Double { diameter / Self.wheel }
+    private var iconSize: Double { min(34, 95 * sin(.pi / Double(max(2, preview.slotCount)))) }
+    private func iconCenter(_ slot: ExplorerSlot) -> CGPoint {
+        ExplorerStarburstLayout.point(slot, radius: 107, center: CGPoint(x: Self.wheel / 2, y: Self.wheel / 2))
+    }
+
+    var body: some View {
+        Canvas { context, _ in
+            context.scaleBy(x: scale, y: scale)
+            draw(in: &context)
+        }
+        .overlay {
+            ForEach(preview.entries.filter { $0.isWebURL || $0.chromeTab != nil }, id: \.direction) { entry in
+                let center = iconCenter(entry.direction)
+                WebsiteFavicon(url: entry.url, size: iconSize * scale, symbolName: entry.webIconSymbol, fallback: entry.icon)
+                    .position(x: center.x * scale, y: center.y * scale)
+            }
+        }
+        .overlay {
+            if diameter >= 85 {
+                Text(preview.name).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white.opacity(0.92))
+                    .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.8)
+                    .frame(width: 130 * scale)
+            }
+        }
+        .frame(width: diameter, height: diameter)
+        .contentShape(Circle())
+    }
+
+    private func draw(in context: inout GraphicsContext) {
+        let theme = ExplorerTheme.starburstAir
+        let frame = CGRect(x: 0, y: 0, width: Self.wheel, height: Self.wheel)
+        let disc = Path(ellipseIn: frame)
+        context.fill(disc, with: .color(theme.surface))
+        context.fill(disc, with: .radialGradient(Gradient(colors: [.white.opacity(0.10), .clear]),
+            center: CGPoint(x: Self.wheel * 0.35, y: Self.wheel * 0.12), startRadius: 0, endRadius: 170))
+        context.stroke(Path(ellipseIn: frame.insetBy(dx: 1, dy: 1)), with: .color(.white.opacity(0.25)), lineWidth: 1.5)
+        for slot in ExplorerSlot.slots(preview.slotCount) {
+            let entry = preview.entries.first { $0.direction == slot }
+            let tile = ExplorerStarburstLayout.airTile(angle: slot.angle, depth: 0, slotCount: preview.slotCount).path(in: frame)
+            context.fill(tile, with: .color(.white.opacity(entry == nil ? 0.02 : 0.06)))
+            context.stroke(tile, with: .color(.white.opacity(entry == nil ? 0.07 : 0.14)), lineWidth: 1)
+            if let entry { drawIcon(entry, at: iconCenter(slot), accent: theme.accent, in: &context) }
+        }
+    }
+
+    private func drawIcon(_ entry: ExplorerEntry, at center: CGPoint, accent: Color, in context: inout GraphicsContext) {
+        let box = CGRect(x: center.x - iconSize / 2, y: center.y - iconSize / 2, width: iconSize, height: iconSize)
+        func draw(_ image: Image, tinted: Bool) {
+            var image = context.resolve(image)
+            guard image.size.width > 0, image.size.height > 0 else { return }
+            if tinted { image.shading = .color(accent) }
+            let fit = min(box.width / image.size.width, box.height / image.size.height)
+            let size = CGSize(width: image.size.width * fit, height: image.size.height * fit)
+            context.draw(image, in: CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2,
+                width: size.width, height: size.height))
+        }
+        if entry.isWebURL || entry.chromeTab != nil { return }   // the favicon overlay
+        if let direction = entry.tilingDirection {
+            let area = box.insetBy(dx: 0, dy: iconSize * 0.14)
+            context.stroke(Path(roundedRect: area, cornerRadius: 4), with: .color(.white.opacity(0.4)), lineWidth: 1.5)
+            context.fill(Path(roundedRect: WindowTile.frame(direction, in: area, layout: entry.tilingLayout ?? .halves)
+                .insetBy(dx: 2, dy: 2), cornerRadius: 2), with: .color(accent))
+        } else if let minutes = entry.timerMinutes {
+            context.draw(Text("\(minutes)").font(.system(size: iconSize * 0.7, design: .rounded)).foregroundColor(accent), at: center)
+        } else if let symbol = Self.symbol(entry) {
+            draw(Image(systemName: symbol), tinted: true)
+        } else {
+            draw(Image(nsImage: entry.icon ?? NSImage(named: NSImage.applicationIconName)!), tinted: false)
+        }
+    }
+
+    /// nil means the entry shows an application icon.
+    private static func symbol(_ entry: ExplorerEntry) -> String? {
+        if entry.slackChannel != nil { return "number" }
+        if let command = entry.command { return command.symbol }
+        if entry.windowIndex != nil { return "macwindow" }
+        if entry.isMediaControls || entry.mediaAction != nil { return entry.mediaAction?.symbol ?? "speaker.wave.2.fill" }
+        if entry.shortcut != nil { return "keyboard" }
+        if entry.isWindowManager { return "rectangle.split.2x2" }
+        if entry.isGroup { return entry.isRecentGroup ? "clock.arrow.circlepath" : "folder.fill" }
+        return nil
     }
 }
 
@@ -2513,7 +2211,7 @@ struct ExplorerInlineEditor: View {
                 Button("Done", action: onDone).keyboardShortcut(.defaultAction).buttonStyle(.rotaPrimary)
             }
             ScrollView {
-                AppExplorerSettingsView(store: store, groupPath: groupPath, compact: false,
+                AppExplorerSettingsView(store: store, groupPath: groupPath,
                     configurationOverride: configurationOverride, windowManagerOnly: windowManagerOnly,
                     windowOwnerPath: windowManagerOnly ? (windowOwnerPath ?? []) : nil,
                     onGroupPathChange: onGroupPathChange)
@@ -2550,40 +2248,6 @@ struct ExplorerGroupNameEditor: View {
                     .keyboardShortcut(.defaultAction).buttonStyle(.rotaPrimary).disabled(trimmedName.isEmpty || trimmedName.count > 512)
             }
         }.padding(24).frame(width: 400).background(Color(nsColor: .windowBackgroundColor))
-    }
-}
-
-struct ExplorerShortcutEditor: View {
-    @Environment(\.hotkeyDictionary) private var dictionary
-    let direction: ExplorerSlot
-    @State var name: String
-    @State var shortcut: RecordedShortcut?
-    var onSave: (AppExplorerFavorite) -> Void
-    var onCancel: () -> Void
-    @State private var action: TapAction = .shortcut
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label("\(direction.title) · Macro, keystroke or HUD layer", systemImage: "keyboard").font(.headline)
-            TextField("Name (optional)", text: $name).textFieldStyle(.roundedBorder)
-            TapActionEditor(title: "Shortcut to send", action: $action, shortcut: $shortcut, keyboardOnly: true)
-            if let shortcut, dictionary.label(for: shortcut) != nil {
-                Text("HUD label: \(dictionary.title(for: shortcut))").font(.caption).foregroundStyle(.secondary)
-            }
-            Text("Swipe to this slot and lift to send the shortcut to the app you were using. Use ••• → Set shortcut manually if another app intercepts the keys while recording.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)
-                Spacer()
-                Button("Save") {
-                    guard let shortcut, shortcut.isValidExplorerShortcut else { return }
-                    let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let favorite = AppExplorerFavorite(direction: direction, name: title.isEmpty ? shortcut.displayName : title, shortcut: shortcut)
-                    guard favorite.isValidDestination else { return }
-                    onSave(favorite)
-                }.keyboardShortcut(.defaultAction).buttonStyle(.rotaPrimary).disabled(shortcut?.isValidExplorerShortcut != true || name.count > 512)
-            }
-        }.padding(24).frame(width: 440).background(Color(nsColor: .windowBackgroundColor))
     }
 }
 

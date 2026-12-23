@@ -21,6 +21,9 @@ import AppKit
         precondition(alerts == [10] && timer.endsAt == nil, "Finishing alerts once and clears the timer")
         timer.finish()
         precondition(alerts == [10], "No second alert")
+        timer.start(minutes: 5, now: now)
+        timer.cancel(); timer.finish()
+        precondition(timer.endsAt == nil && timer.remaining == nil && alerts == [10], "A cancelled timer never alerts")
         timer.start(minutes: 0); timer.start(minutes: 500)
         precondition(timer.endsAt == nil, "Out-of-range lengths are ignored")
 

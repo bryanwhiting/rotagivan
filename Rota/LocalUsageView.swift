@@ -11,7 +11,7 @@ struct LocalUsageMenuSection: View {
     @Environment(\.openWindow) private var openWindow
     var body: some View {
         Button {
-            activity.refresh(); openWindow(id: "activity"); NSApp.activate(ignoringOtherApps: true)
+            openWindow(id: "activity"); NSApp.activate(ignoringOtherApps: true)
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: "chart.bar.xaxis").foregroundStyle(.teal)
@@ -23,7 +23,7 @@ struct LocalUsageMenuSection: View {
                 Text(activity.today.total > 0 ? usageDuration(activity.today.total) : "View…").font(.caption.monospacedDigit())
             }.contentShape(Rectangle())
         }.buttonStyle(.plain)
-        .onAppear { activity.refresh() }
+        .onAppear { activity.refreshSummary() }
     }
 }
 
@@ -169,7 +169,8 @@ struct LocalUsageView: View {
         }
         .frame(minWidth: 620, minHeight: 580)
         .background(Color(nsColor: .windowBackgroundColor))
-        .onAppear { activity.start(); activity.refresh() }
+        .onAppear { activity.beginViewing() }
+        .onDisappear { activity.endViewing() }
         .confirmationDialog("Delete all activity on this Mac?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Delete all activity", role: .destructive) { activity.clearHistory() }
         } message: { Text("Daily history and search predictions will be removed. Settings, bookmarks, and other Macs are unchanged.") }

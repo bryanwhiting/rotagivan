@@ -51,7 +51,8 @@ enum SlackWindowTitle {
 }
 
 /// Remembers Slack channels as the user visits them, by sampling the title
-/// of Slack's focused window every two seconds while Slack is frontmost.
+/// of Slack's focused window every two seconds while Slack is frontmost. In
+/// any other app no timer runs; switching to Slack starts it.
 @MainActor final class SlackChannelRecents {
     static let shared = SlackChannelRecents()
     nonisolated static let bundleID = "com.tinyspeck.slackmacgap"
@@ -61,6 +62,7 @@ enum SlackWindowTitle {
 
     private let defaults: UserDefaults
     private var timer: Timer?
+    private var activation: NSObjectProtocol?
     private var lastSeen: String?
     private(set) var visits: [SlackChannelVisit]
 
@@ -69,29 +71,62 @@ enum SlackWindowTitle {
         visits = defaults.data(forKey: Self.storageKey).flatMap { try? JSONDecoder().decode([SlackChannelVisit].self, from: $0) } ?? []
     }
 
+    var isSampling: Bool { timer != nil }
+
     func start() {
-        guard timer == nil else { return }
-        let timer = Timer(timeInterval: 2, repeats: true) { _ in
-            Task { @MainActor in SlackChannelRecents.shared.sampleIfSlackIsActive() }
+        guard activation == nil else { return }
+        activation = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil, queue: .main) { [weak self] notification in
+            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            MainActor.assumeIsolated { self?.frontmostChanged(to: app?.bundleIdentifier) }
         }
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
         VoiceActionRegistry.supplementalActions = { Self.voiceActions(Self.storedVisits()) }
+        frontmostChanged(to: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
     }
 
-    func stop() { timer?.invalidate(); timer = nil }
+    func stop() {
+        if let activation { NSWorkspace.shared.notificationCenter.removeObserver(activation) }
+        activation = nil
+        frontmostChanged(to: nil)
+    }
+
+    func frontmostChanged(to bundleID: String?) {
+        guard bundleID == Self.bundleID else {
+            timer?.invalidate(); timer = nil
+            lastSeen = nil
+            return
+        }
+        guard timer == nil else { return }
+        let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sampleIfSlackIsActive() }
+        }
+        timer.tolerance = 0.5
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+        sampleIfSlackIsActive()
+    }
 
     func sampleIfSlackIsActive() {
-        guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == Self.bundleID,
-              AXIsProcessTrusted() else { lastSeen = nil; return }
+        if let title = readTitle() { record(title: title) }
+    }
+
+    /// Slack's focused window title; nil when another app is in front. Replaced in tests.
+    var readTitle: () -> String? = SlackChannelRecents.focusedTitle
+    private static func focusedTitle() -> String? {
+        guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == bundleID,
+              AXIsProcessTrusted() else { return nil }
         let element = AXUIElementCreateApplication(app.processIdentifier)
+        // This runs on the main thread, so a stalled Slack must not hold it for
+        // the six-second default.
+        AXUIElementSetMessagingTimeout(element, 0.1)
         var window: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute as CFString, &window) == .success,
-              let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { return }
+              let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
+        AXUIElementSetMessagingTimeout(window as! AXUIElement, 0.1)
         var title: CFTypeRef?
         guard AXUIElementCopyAttributeValue(window as! AXUIElement, kAXTitleAttribute as CFString, &title) == .success,
-              let title = title as? String else { return }
-        record(title: title)
+              let title = title as? String else { return nil }
+        return title
     }
 
     /// Counts a visit once per arrival, not once per two-second sample.

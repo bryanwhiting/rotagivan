@@ -166,6 +166,28 @@ enum WindowPlacement {
     }
 }
 
+/// Leaving full screen is an animation of about a second. Placing the window
+/// before it ends is undone by macOS, so wait until the window is out and still.
+@MainActor enum FullScreenExit {
+    static func settled(isFullScreen: () -> Bool, frame: () -> CGRect?, isCurrent: () -> Bool,
+                        pause: () async -> Void = { try? await Task.sleep(nanoseconds: 100_000_000) },
+                        attempts: Int = 40) async -> Bool {
+        let covering = frame()
+        var last = covering, still = 0
+        for attempt in 1...max(1, attempts) {
+            await pause()
+            guard !Task.isCancelled, isCurrent() else { return false }
+            let next = frame()
+            still = next != nil && next == last ? still + 1 : 0
+            last = next
+            // Some apps clear the flag before the frame moves. An unchanged
+            // frame counts only after longer than the animation takes.
+            if !isFullScreen(), still >= 2, next != covering || attempt >= 15 { return true }
+        }
+        return false
+    }
+}
+
 @MainActor struct WindowTilingTarget {
     var isFullScreen: () -> Bool = { false }
     var command: (AppExplorerAction) -> String? = { _ in "This window command is unavailable." }
@@ -258,22 +280,14 @@ enum WindowPlacement {
         var target = WindowTilingTarget { direction, layout in
             guard AXIsProcessTrusted() else { return "Enable Accessibility for Rota, then try again." }
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return "The original app is no longer active. Reopen Explorer over that window." }
-            if (attribute(window, "AXFullScreen") as? Bool) == true { return "Exit full screen before tiling this window." }
-            if (attribute(window, kAXMinimizedAttribute) as? Bool) == true { return "Restore the minimized window first." }
-            guard let current = frame(window), let primary = NSScreen.screens.first else { return "The original window is no longer available." }
-            let screens = NSScreen.screens
-            let frames = screens.map { WindowTile.accessibilityFrame($0.frame, primaryTop: primary.frame.maxY) }
-            guard let index = WindowTile.screenIndex(for: current, frames: frames) else { return "No display is available." }
-            let area = WindowTile.accessibilityFrame(screens[index].visibleFrame.intersection(screens[index].frame), primaryTop: primary.frame.maxY)
-            let desired = WindowTile.frame(direction, in: area, layout: layout, backingScale: screens[index].backingScaleFactor)
-            return place(window, pid: pid, requested: desired, area: area, direction: direction)
+            return arrange(window, pid: pid, direction: direction, layout: layout)
         }
         target.isFullScreen = { (attribute(window, "AXFullScreen") as? Bool) == true }
         target.command = { command in
             guard AXIsProcessTrusted() else { return "Enable Accessibility for Rota, then try again." }
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return "The original app is no longer active. Reopen Explorer over that window." }
             let fullScreen = (attribute(window, "AXFullScreen") as? Bool) == true
-            if fullScreen && command != .exitFullScreen && command != .toggleFullScreen { return "Exit full screen before using other window commands." }
+            if fullScreen && ![.exitFullScreen, .toggleFullScreen, .maximize].contains(command) { return "Exit full screen before using other window commands." }
             switch command {
             case .toggleFullScreen, .exitFullScreen:
                 if command == .exitFullScreen && !fullScreen { return nil }
@@ -287,16 +301,51 @@ enum WindowPlacement {
             case .moveWindowPreviousDesktop, .moveWindowNextDesktop:
                 return WindowDesktopTransfer.move(window: window, step: command == .moveWindowPreviousDesktop ? -1 : 1)
             case .maximize:
-                guard let current = frame(window), let primary = NSScreen.screens.first else { return "The window is no longer available." }
-                let screens = NSScreen.screens
-                let frames = screens.map { WindowTile.accessibilityFrame($0.frame, primaryTop: primary.frame.maxY) }
-                guard let index = WindowTile.screenIndex(for: current, frames: frames) else { return "No display is available." }
-                let desired = WindowTile.accessibilityFrame(screens[index].visibleFrame.intersection(screens[index].frame), primaryTop: primary.frame.maxY)
-                return place(window, pid: pid, requested: desired, area: desired, direction: nil)
+                return arrange(window, pid: pid, direction: nil)
             default: return "Unsupported window command."
             }
         }
         return target
+    }
+
+    /// Shows a failure that happens after `apply` or `command` has returned.
+    static var onDeferredError: (String) -> Void = { _ in NSSound.beep() }
+    private static var leavingFullScreen: Task<Void, Never>?
+
+    /// Tiles the window, or fills the display when `direction` is nil. A full
+    /// screen window leaves full screen first and is placed when that ends.
+    private static func arrange(_ window: AXUIElement, pid: pid_t, direction: SwipeDirection?, layout: ExplorerWindowLayout = .halves) -> String? {
+        let isFullScreen = { (attribute(window, "AXFullScreen") as? Bool) == true }
+        // A second press during the animation replaces the first placement.
+        guard isFullScreen() || leavingFullScreen != nil else { return fit(window, pid: pid, direction: direction, layout: layout) }
+        leavingFullScreen?.cancel()
+        if isFullScreen(), AXUIElementSetAttributeValue(window, "AXFullScreen" as CFString, kCFBooleanFalse) != .success {
+            leavingFullScreen = nil
+            return "This window could not leave full screen."
+        }
+        leavingFullScreen = Task { @MainActor in
+            let ready = await FullScreenExit.settled(isFullScreen: isFullScreen, frame: { frame(window) },
+                isCurrent: { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid })
+            guard !Task.isCancelled else { return }
+            leavingFullScreen = nil
+            if ready {
+                if let error = fit(window, pid: pid, direction: direction, layout: layout) { onDeferredError(error) }
+            } else if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
+                onDeferredError("This window did not leave full screen. Try again.")
+            }
+        }
+        return nil
+    }
+
+    private static func fit(_ window: AXUIElement, pid: pid_t, direction: SwipeDirection?, layout: ExplorerWindowLayout) -> String? {
+        if (attribute(window, kAXMinimizedAttribute) as? Bool) == true { return "Restore the minimized window first." }
+        guard let current = frame(window), let primary = NSScreen.screens.first else { return "The original window is no longer available." }
+        let screens = NSScreen.screens
+        let frames = screens.map { WindowTile.accessibilityFrame($0.frame, primaryTop: primary.frame.maxY) }
+        guard let index = WindowTile.screenIndex(for: current, frames: frames) else { return "No display is available." }
+        let area = WindowTile.accessibilityFrame(screens[index].visibleFrame.intersection(screens[index].frame), primaryTop: primary.frame.maxY)
+        let desired = direction.map { WindowTile.frame($0, in: area, layout: layout, backingScale: screens[index].backingScaleFactor) } ?? area
+        return place(window, pid: pid, requested: desired, area: area, direction: direction)
     }
 
     private static func place(_ window: AXUIElement, pid: pid_t, requested: CGRect, area: CGRect, direction: SwipeDirection?) -> String? {

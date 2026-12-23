@@ -38,7 +38,8 @@ private final class PlacementFixture {
 }
 
 @main struct WindowTilingTests {
-    static func main() throws {
+    static func main() async throws {
+        try await fullScreenExit()
         precondition(WindowDesktopTransfer.adjacent(to: 2, step: -1, displays: [[1, 2, 3], [4, 5]]) == 1)
         precondition(WindowDesktopTransfer.adjacent(to: 2, step: 1, displays: [[1, 2, 3], [4, 5]]) == 3)
         precondition(WindowDesktopTransfer.adjacent(to: 3, step: 1, displays: [[1, 2, 3], [4, 5]]) == nil)
@@ -89,6 +90,30 @@ private final class PlacementFixture {
             from: Data(#"{"direction":"left","name":"Safari","bundleID":"com.apple.Safari"}"#.utf8))
         precondition(legacy.action == nil && legacy.isValidDestination)
         print("Window tiling passed: eight layouts, odd dimensions, negative/display coordinates, screen selection, nested persistence, swaps, legacy defaults and invalid destinations.")
+    }
+
+    @MainActor static func fullScreenExit() async throws {
+        let full = CGRect(x: 1440, y: -200, width: 1920, height: 1080)
+        let restored = CGRect(x: 1600, y: -100, width: 900, height: 600)
+        // Plays one AX reading per poll, holding the last one.
+        func run(flags: [Bool], frames: [CGRect?], current: @escaping (Int) -> Bool = { _ in true }) async -> (ready: Bool, polls: Int) {
+            var poll = 0
+            let ready = await FullScreenExit.settled(isFullScreen: { flags[min(poll, flags.count - 1)] },
+                frame: { frames[min(poll, frames.count - 1)] }, isCurrent: { current(poll) }, pause: { poll += 1 })
+            return (ready, poll)
+        }
+        let animated = await run(flags: [true, true, false], frames: [full, full, full.insetBy(dx: 100, dy: 50), restored])
+        precondition(animated.ready && animated.polls == 5, "Placement waits until the restored frame holds still")
+        let early = await run(flags: [true, false], frames: [full, full, full, full, full, restored])
+        precondition(early.ready && early.polls == 7, "A flag that clears before the window moves is not the end")
+        let sameSize = await run(flags: [true, false], frames: [full])
+        precondition(sameSize.ready && sameSize.polls == 15, "A window restored to the same frame is still placed")
+        let stuck = await run(flags: [true], frames: [full])
+        precondition(!stuck.ready && stuck.polls == 40, "An app that stays full screen is left alone")
+        let switched = await run(flags: [true, false], frames: [full, restored], current: { $0 < 2 })
+        precondition(!switched.ready && switched.polls == 2, "Switching apps cancels the placement")
+        let gone = await run(flags: [false], frames: [nil])
+        precondition(!gone.ready, "A closed window is never placed")
     }
 
     static func ultrawidePlacement() throws {

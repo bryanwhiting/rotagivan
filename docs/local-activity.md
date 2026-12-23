@@ -14,8 +14,11 @@ Choose another date to inspect retained history.
 
 ## Inactivity and browser privacy
 
-App activation notifications update accounting immediately; a five-second timer
-samples idle time and optional browser domains. After 15 minutes without input,
+App activation notifications update accounting immediately; a timer samples idle
+time every 15 seconds, or every five while Chrome is in front and website tracking
+is on. The timer does not run while tracking is off or this Mac is asleep or locked.
+Time is joined in memory and saved about once a minute, at each app switch, and
+before sleep or quit, so a crash can lose at most about a minute. After 15 minutes without input,
 the idle stretch is removed back to the last input. Short quiet reading periods
 still count. Sleep, lock, inactive sessions, missing samples, and clock jumps do
 not create catch-up time. These are estimates, not billing-grade measurements.

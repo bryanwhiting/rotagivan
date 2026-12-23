@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Combine
 import SwiftUI
 
 @main
@@ -8,8 +9,7 @@ struct RotaApp: App {
     @StateObject private var store: SettingsStore
     @StateObject private var hid: NavigatorHIDManager
     @StateObject private var sync: SettingsSync
-    private let hotKeys = HotKeyManager()
-    private let hotkeyPoster = EventPoster()
+    private let runtime = RotaRuntime()
 
     init() {
         AppleTrackpadInput.preserveLegacySettings()
@@ -52,14 +52,7 @@ struct RotaApp: App {
     var body: some Scene {
         WindowGroup("Rota", id: "settings") {
             ContentView(store: store, hid: hid, sync: sync)
-                .onAppear { start() }
-                .onReceive(store.$settings) { settings in
-                    hotKeys.configureProfiles(defaultID: settings.resolvedDefaultProfileID, customTaps: settings.customTapProfiles ?? [], availableIDs: Set(settings.availableLayerIDs))
-                    hotKeys.configureExplorer(nil)
-                    hotKeys.configureHUDLayers(settings.enabled ? settings.appExplorer?.holdLayers ?? [] : [])
-                    hotKeys.configureNamedHotkeys(settings.enabled ? settings.resolvedHotkeyDictionary : [])
-                    hotKeys.configureActionBindings(settings.enabled ? settings.actionBindings ?? [] : [])
-                }
+                .onAppear { start(); settingsAppeared() }
         }
         .windowResizability(.contentMinSize)
         .defaultSize(width: 940, height: 740)
@@ -83,12 +76,15 @@ struct RotaApp: App {
                 // The menu-bar label exists for the lifetime of the app, even
                 // when Settings is never opened. Restore the saved sync login
                 // here without transferring settings; the window call is an idempotent fallback.
-                .onAppear { sync.start() }
+                .onAppear { sync.start(); start() }
         }
         .menuBarExtraStyle(.window)
     }
 
+    /// Runs once per launch, from whichever appears first: the menu-bar label
+    /// or the Settings window.
     private func start() {
+        guard runtime.begin() else { return }
         delegate.onQuit = { MCPBridgeServer.shared.stop(); hid.stop(); ChromeTabRecency.shared.stop(); SlackChannelRecents.shared.stop() }
         delegate.beforeQuit = {
             await LocalUsageTracker.shared.prepareToQuit()
@@ -97,26 +93,14 @@ struct RotaApp: App {
         sync.start()
         ChromeTabRecency.shared.start()
         SlackChannelRecents.shared.start()
-        hotKeys.onProfileChanged = { id in store.setActiveProfile(id) }
-        hotKeys.profileName = { id in store.profiles.first { $0.id == id }?.name }
-        hotKeys.onAction = { id, down in hid.keyboardAction(id, down: down) }
-        hotKeys.onExplorerHold = { down in hid.explorerHold(down) }
-        hotKeys.configureExplorer(nil)
-        hotKeys.onHUDLayer = { id in hid.openHUDLayer(id, fromKeyboard: true) }
-        hotKeys.onBindingAction = { hid.executeBindingAction($0, fromKeyboard: true) }
-        hotKeys.onHUDKey = { keyCode, modifiers, down in
-            hid.processVisibleHUDHotkey(keyCode: keyCode, modifiers: modifiers, down: down)
-        }
-        hotKeys.onNamedHotkey = { id in
-            guard let action = store.settings.resolvedHotkeyDictionary.first(where: { $0.id == id }) else { return }
-            hotkeyPoster.performMacro(action)
-        }
-        hotKeys.configureHUDLayers(store.settings.enabled ? store.settings.appExplorer?.holdLayers ?? [] : [])
-        hotKeys.configureNamedHotkeys(store.settings.enabled ? store.settings.resolvedHotkeyDictionary : [])
-        hotKeys.configureActionBindings(store.settings.enabled ? store.settings.actionBindings ?? [] : [])
-        hotKeys.configureProfiles(defaultID: store.defaultProfileID, customTaps: store.settings.customTapProfiles ?? [], availableIDs: Set(store.settings.availableLayerIDs))
-        hotKeys.install()
+        WindowTiling.onDeferredError = { AppExplorerController.showWindowError($0) }
+        runtime.connect(store: store, hid: hid)
         MacroPackImport.registerPickerTools()
+        if store.settings.enabled { hid.start() }
+    }
+
+    private func settingsAppeared() {
+        // Opening Settings retries a trackpad that could not start earlier.
         if store.settings.enabled { hid.start() }
         // First launch: the welcome tour (which covers permissions and the
         // device choice). Later launches fall back to the Accessibility setup
@@ -125,19 +109,71 @@ struct RotaApp: App {
         if OnboardingController.shared.shouldPresentAtLaunch { OnboardingController.shared.present() }
         else if hid.needsOnboarding { hid.presentOnboarding() }
     }
+}
 
-    private func openSettingsWindow() {
-        NSApp.activate(ignoringOtherApps: true)
-        NSApp.windows.first(where: { $0.title == "Rota" })?.makeKeyAndOrderFront(nil)
+/// Global hotkeys, for the life of the app. They follow the settings store
+/// directly, so a change made by sync, an agent or the menu-bar panel takes
+/// effect with every window closed.
+@MainActor final class RotaRuntime {
+    let hotKeys = HotKeyManager()
+    private let poster = EventPoster()
+    private var started = false
+    private var settings: AnyCancellable?
+
+    /// True the first time only.
+    func begin() -> Bool {
+        defer { started = true }
+        return !started
     }
+
+    func connect(store: SettingsStore, hid: NavigatorHIDManager) {
+        hotKeys.onProfileChanged = { id in store.setActiveProfile(id) }
+        hotKeys.profileName = { id in store.profiles.first { $0.id == id }?.name }
+        hotKeys.onAction = { id, down in hid.keyboardAction(id, down: down) }
+        hotKeys.onExplorerHold = { down in hid.explorerHold(down) }
+        hotKeys.onHUDLayer = { id in hid.openHUDLayer(id, fromKeyboard: true) }
+        hotKeys.onBindingAction = { hid.executeBindingAction($0, fromKeyboard: true) }
+        hotKeys.onHUDKey = { keyCode, modifiers, down in
+            hid.processVisibleHUDHotkey(keyCode: keyCode, modifiers: modifiers, down: down)
+        }
+        hotKeys.onNamedHotkey = { [poster] id in
+            guard let action = store.settings.resolvedHotkeyDictionary.first(where: { $0.id == id }) else { return }
+            poster.performMacro(action)
+        }
+        Self.configure(hotKeys, with: store.settings)
+        // `$settings` fires before the store holds the new value, and a new
+        // default layer calls back into the store, so apply it one turn later.
+        settings = store.$settings.dropFirst().receive(on: DispatchQueue.main)
+            .sink { [hotKeys] in Self.configure(hotKeys, with: $0) }
+        hotKeys.install()
+    }
+
+    private static func configure(_ hotKeys: HotKeyManager, with settings: StoredSettings) {
+        hotKeys.configureProfiles(defaultID: settings.resolvedDefaultProfileID, customTaps: settings.customTapProfiles ?? [], availableIDs: Set(settings.availableLayerIDs))
+        hotKeys.configureHUDLayers(settings.enabled ? settings.appExplorer?.holdLayers ?? [] : [])
+        hotKeys.configureNamedHotkeys(settings.enabled ? settings.resolvedHotkeyDictionary : [])
+        hotKeys.configureActionBindings(settings.enabled ? settings.actionBindings ?? [] : [])
+    }
+}
+
+/// Bring the open Settings window forward, or open one. `openWindow` alone adds
+/// another Settings window every time.
+@MainActor func showSettingsWindow(_ openWindow: OpenWindowAction) {
+    NSApp.activate(ignoringOtherApps: true)
+    func existing() -> NSWindow? {
+        NSApp.windows.first { $0.title == "Rota" && $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized) }
+    }
+    if let window = existing() { window.makeKeyAndOrderFront(nil); return }
+    openWindow(id: "settings")
+    DispatchQueue.main.async { existing()?.makeKeyAndOrderFront(nil) }
 }
 
 struct NavigatorPanel: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject var hid: NavigatorHIDManager
     @ObservedObject private var updates = UpdateChecker.shared
+    @ObservedObject private var timer = FocusTimer.shared
     @Environment(\.openWindow) private var openWindow
-    @State private var editingProfileID: UInt32 = 1
     @State private var trusted = AXIsProcessTrusted()
 
     private var connected: Bool {
@@ -159,8 +195,15 @@ struct NavigatorPanel: View {
         }
     }
 
+    /// What needs attention, or nil while a trackpad works.
+    private var problem: String? {
+        guard store.settings.enabled, !connected else { return nil }
+        if case .error(let message) = hid.state { return message }
+        return hid.appleTrackpadEnabled ? hid.appleTrackpadStatus : nil
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Image(systemName: "safari").font(.system(size: 23, weight: .light)).foregroundStyle(.teal)
                 VStack(alignment: .leading, spacing: 2) {
@@ -176,9 +219,6 @@ struct NavigatorPanel: View {
                     Text(status).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
                 }.padding(7).background(.quaternary.opacity(0.4), in: Capsule())
             }
-            Divider()
-            LocalUsageMenuSection()
-            Divider()
             if !trusted {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -190,15 +230,10 @@ struct NavigatorPanel: View {
                 }
                 .padding(8)
                 .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
-            } else if case .error(let message) = hid.state, !hid.appleTrackpadConnected {
-                Text(message).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else if let problem {
+                Text(problem).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if hid.appleTrackpadEnabled {
-                Text(hid.appleTrackpadStatus).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("Apple: actions only · speed and scrolling below apply to Navigator.")
-                    .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
+            Divider()
             Toggle("Enable", isOn: Binding(get: { store.settings.enabled }, set: {
                 store.settings.enabled = $0
                 $0 ? hid.start() : hid.stop()
@@ -209,45 +244,37 @@ struct NavigatorPanel: View {
                 NotificationCenter.default.post(name: .shortcutRecordingStarted, object: nil)
                 hid.stop()
                 store.selectConfiguration(id)
-                editingProfileID = store.defaultProfileID
                 DispatchQueue.main.async {
                     NotificationCenter.default.post(name: .shortcutRecordingStopped, object: nil)
                     if store.settings.enabled { hid.start() }
                 }
             }), options: store.configurationProfiles.map { RotaOption($0.name, value: $0.id) }, fill: true)
-            Text("Pointer & scrolling · all layers").font(.caption).foregroundStyle(.secondary)
-            speedSlider("Slow Speed", value: curveEndpoint(fast: false), scale: .cursorGain, fractionDigits: 1)
-            speedSlider("Fast Speed", value: curveEndpoint(fast: true), scale: .cursorGain, fractionDigits: 1)
-            RotaDisclosureSection("Scrolling") {
-                ScrollCurveEditor(profile:Binding(get:{store.activeProfile},set:{store.updatePointerMotion($0)}),showGraph:false)
-                    .padding(.top,8)
+            if store.activeProfileID != store.defaultProfileID {
+                Text("\(store.activeProfileName) layer active").font(.caption).foregroundStyle(.secondary)
             }
-            Text("\(store.activeProfileName) layer active")
-                .font(.caption).foregroundStyle(.secondary)
+            // These two apply to the Navigator only; macOS owns Apple pointer speed.
+            if store.settings.resolvedDevices.navigatorEnabled {
+                speedSlider("Slow speed", value: curveEndpoint(fast: false), scale: .cursorGain, fractionDigits: 1)
+                    .help("Navigator pointer speed for slow movements")
+                speedSlider("Fast speed", value: curveEndpoint(fast: true), scale: .cursorGain, fractionDigits: 1)
+                    .help("Navigator pointer speed for fast movements")
+            }
             Divider()
-            RotaSelect("Edit action layer", selection: $editingProfileID,
-                options: store.profiles.map { RotaOption($0.name, value: $0.id) }, fill: true)
-            ShortcutEditor(profile: store.profiles.first { $0.id == editingProfileID }?.name ?? "Normal", profileID: editingProfileID, isDefaultProfile: editingProfileID == store.defaultProfileID)
-                .controlSize(.small)
-            RotaDisclosureSection("Click & drag shortcuts") {
-                VStack(alignment: .leading, spacing: 10) {
-                    if editingProfileID == store.defaultProfileID || (store.settings.customTapProfiles ?? []).contains(editingProfileID) {
-                        ShortcutEditor(showBehavior: false, actionIndex: 0, profileID: editingProfileID)
-                        ShortcutEditor(showBehavior: false, actionIndex: 1, profileID: editingProfileID)
-                    } else {
-                        Text("Tap shortcuts inherit from \(store.profiles[0].name). Enable custom tap settings in All Settings to override.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    ShortcutEditor(showBehavior: false, editProfileDragShortcut: true)
-                }.controlSize(.small).padding(.top, 8)
+            if let endsAt = timer.endsAt {
+                HStack(spacing: 10) {
+                    Image(systemName: "timer").foregroundStyle(.teal)
+                    Text("Timer").font(.caption.weight(.semibold))
+                    Spacer()
+                    Text(endsAt, style: .timer).font(.caption.monospacedDigit())
+                    Button("Cancel") { timer.cancel() }.buttonStyle(.rotaLink).font(.caption)
+                        .accessibilityLabel("Cancel timer")
+                        .accessibilityIdentifier("menu-timer-cancel")
+                }
             }
+            LocalUsageMenuSection()
             Divider()
             HStack {
-                Button("Settings…") {
-                    openWindow(id: "settings")
-                    NSApp.activate(ignoringOtherApps: true)
-                }.buttonStyle(.rotaLink)
-                Button("About…") { showRotaAboutPanel() }.buttonStyle(.rotaLink)
+                Button("Settings…") { showSettingsWindow(openWindow) }.buttonStyle(.rotaLink)
                 if let release = updates.available {
                     Button("Update to \(release.version)…") { UpdateChecker.shared.checkNow() }
                         .buttonStyle(.rotaLink).fontWeight(.semibold)
@@ -266,14 +293,11 @@ struct NavigatorPanel: View {
             }.font(.caption)
         }
         .padding(16)
-        .frame(width: 340)
+        .frame(width: 300)
         .tint(.primary)
         .toggleStyle(.rotaCheckbox)
         .buttonStyle(.rotaSecondary)
-        .onAppear { trusted = AXIsProcessTrusted(); editingProfileID = store.activeProfileID }
-        .onChange(of: store.profiles.count) { _, _ in
-            if !store.profiles.contains(where: { $0.id == editingProfileID }) { editingProfileID = store.defaultProfileID }
-        }
+        .onAppear { trusted = AXIsProcessTrusted() }
     }
 
     private func curveEndpoint(fast: Bool) -> Binding<Double> {
@@ -328,21 +352,7 @@ struct RotaMenuBarLabel: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .openHUDSettingsRequested)) { _ in
-            openWindow(id: "settings")
-            NSApp.activate(ignoringOtherApps: true)
-            DispatchQueue.main.async {
-                NSApp.windows.first(where: { $0.title == "Rota" })?.makeKeyAndOrderFront(nil)
-            }
-        }
-    }
-}
-
-struct SettingsButton: View {
-    @Environment(\.openWindow) private var openWindow
-    var body: some View {
-        Button("Settings…") {
-            openWindow(id: "settings")
-            NSApp.activate(ignoringOtherApps: true)
+            showSettingsWindow(openWindow)
         }
     }
 }

@@ -134,7 +134,10 @@ actor FaviconService {
         .appendingPathComponent("Library/Application Support/Rota/Favicons", isDirectory: true)
     static let diskLifetime: TimeInterval = 7 * 86_400
     private struct Entry { let data: Data?; let expires: Date }
+    static let maximumCached = 128
     private var cache: [URL: Entry] = [:]
+    var cachedCount: Int { cache.count }
+    private var prunedDisk = false
     private var pending: [URL: Task<Data?, Never>] = [:]
     private let fetch: Fetch
     private let directory: URL?
@@ -150,7 +153,7 @@ actor FaviconService {
         guard let origin = FaviconDiscovery.origin(for: url) else { return .some(nil) }
         if let cached = cache[origin], cached.expires > Date() { return .some(cached.data) }
         guard let stored = readDisk(origin) else { return nil }
-        cache[origin] = Entry(data: stored, expires: Date().addingTimeInterval(86_400))
+        remember(stored, for: origin)
         return .some(stored)
     }
 
@@ -158,7 +161,7 @@ actor FaviconService {
         guard let origin = FaviconDiscovery.origin(for: url) else { return nil }
         if let cached = cache[origin], cached.expires > Date() { return cached.data }
         if let stored = readDisk(origin) {
-            cache[origin] = Entry(data: stored, expires: Date().addingTimeInterval(86_400))
+            remember(stored, for: origin)
             return stored
         }
         if let task = pending[origin] { return await task.value }
@@ -167,10 +170,27 @@ actor FaviconService {
         pending[origin] = task
         let data = await task.value
         pending[origin] = nil
-        if cache.count >= 128, let oldest = cache.min(by: { $0.value.expires < $1.value.expires })?.key { cache[oldest] = nil }
-        cache[origin] = Entry(data: data, expires: Date().addingTimeInterval(data == nil ? 900 : 86400))
+        remember(data, for: origin)
         if let data { writeDisk(origin, data) }
         return data
+    }
+
+    private func remember(_ data: Data?, for origin: URL) {
+        if cache[origin] == nil, cache.count >= Self.maximumCached,
+           let oldest = cache.min(by: { $0.value.expires < $1.value.expires })?.key { cache[oldest] = nil }
+        cache[origin] = Entry(data: data, expires: Date().addingTimeInterval(data == nil ? 900 : 86_400))
+    }
+
+    /// Expired files are never read again, so the first write of a session drops them.
+    private func pruneDisk(_ directory: URL) {
+        guard !prunedDisk else { return }
+        prunedDisk = true
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for file in files where file.pathExtension == "png" {
+            guard let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+                  Date().timeIntervalSince(modified) >= Self.diskLifetime else { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
     private func diskURL(_ origin: URL) -> URL? {
@@ -192,6 +212,7 @@ actor FaviconService {
         guard let directory, let file = diskURL(origin) else { return }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
+        pruneDisk(directory)
         try? data.write(to: file, options: .atomic)
     }
 

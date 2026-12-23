@@ -27,6 +27,11 @@ struct UsageClock {
         var interval: UsageInterval?
         var trimAfter: TimeInterval?
     }
+    /// App switches, sleep and lock arrive as notifications; a timer is needed
+    /// only for idle time and site changes, and not at all while tracking is off.
+    static func sampleInterval(tracking: Bool, watchingSites: Bool) -> TimeInterval? {
+        tracking ? (watchingSites ? 5 : 15) : nil
+    }
     private var previous: Sample?
     private var runStart: TimeInterval?
     private var wasIdle = false
@@ -49,6 +54,31 @@ struct UsageClock {
         wasIdle = idle
         previous = next
         return result
+    }
+}
+
+/// Joins neighbouring samples of one app (and site) in memory, so a minute of
+/// steady use costs one database write instead of one per sample.
+struct UsageBuffer {
+    /// The most time a crash can lose, plus one sample of at most 30 s.
+    static let flushAfter: TimeInterval = 60
+    static let longestInterval: TimeInterval = flushAfter + 30
+    private(set) var pending: UsageInterval?
+    /// Returns the intervals that are now ready to store.
+    mutating func add(_ next: UsageInterval) -> [UsageInterval] {
+        guard let old = pending else { pending = next; return [] }
+        guard old.app.id == next.app.id, old.host == next.host, abs(old.end - next.start) < 0.01 else {
+            pending = next
+            return [old]
+        }
+        let joined = UsageInterval(start: old.start, end: next.end, app: next.app, host: next.host)
+        guard joined.end - joined.start < Self.flushAfter else { pending = nil; return [joined] }
+        pending = joined
+        return []
+    }
+    mutating func flush() -> UsageInterval? {
+        defer { pending = nil }
+        return pending
     }
 }
 
@@ -183,7 +213,7 @@ final class UsageDatabase {
     }
     func append(_ interval: UsageInterval) throws {
         guard interval.start.isFinite, interval.end.isFinite, interval.end > interval.start,
-              interval.end - interval.start <= 30 else { return }
+              interval.end - interval.start <= UsageBuffer.longestInterval else { return }
         let last = try statement("SELECT id,end,app,host FROM segments ORDER BY id DESC LIMIT 1")
         var mergeID: Int64?, overlap = false
         if sqlite3_step(last) == SQLITE_ROW {

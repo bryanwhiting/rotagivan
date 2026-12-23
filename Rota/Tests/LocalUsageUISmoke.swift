@@ -18,7 +18,15 @@ import SwiftUI
             }
             try db.recordAction(id: "example", name: "Example command", category: "action", at: now - 60)
         }
+        let missing = directory.appendingPathComponent("never/usage.sqlite")
+        let untouched = LocalUsageTracker(defaults: defaults, databaseURL: missing, monitorSystem: false)
+        untouched.start(); untouched.refreshSummary()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        precondition(!FileManager.default.fileExists(atPath: missing.path), "The menu panel must not create a database before opt-in")
         let tracker = LocalUsageTracker(defaults: defaults, databaseURL: url, monitorSystem: false)
+        tracker.refreshSummary()
+        try await Task.sleep(nanoseconds: 300_000_000)
+        precondition(tracker.today.total > 0 && tracker.report.total == 0, "The panel reads only today's total")
         tracker.refresh()
         try await Task.sleep(nanoseconds: 300_000_000)
         precondition(!tracker.enabled && !tracker.personalize && !tracker.websites, "UI smoke must never enable collection")

@@ -26,6 +26,7 @@ final class LocalUsageTracker: ObservableObject {
     private let browser = DispatchQueue(label: "local.rota.activity.chrome", qos: .utility)
     private var database: UsageDatabase? // Access only on writer.
     private var clock = UsageClock()
+    private var buffer = UsageBuffer()
     private var timer: Timer?
     private var observers: [NSObjectProtocol] = []
     private var blocked: Set<String> = []
@@ -33,7 +34,12 @@ final class LocalUsageTracker: ObservableObject {
     private var appID: String?
     private var browserBusy = false
     private var generation = 0
-    private var sampleCount = 0
+    /// Bumped when history is deleted, so a query already running cannot bring it back.
+    private var historyVersion = 0
+    /// Open Activity windows. Reports refresh on their own only while one shows them.
+    private var viewers = 0
+    private var lastReport: TimeInterval = 0
+    private var lastSummary: TimeInterval = 0
     private var lastExternalApp: String?
     private var prediction = UsagePrediction()
     private var started = false
@@ -83,15 +89,28 @@ final class LocalUsageTracker: ObservableObject {
             // Search can be invoked off-main; consult a separately locked snapshot.
             self?.ranking.order(matches, query: query) ?? matches
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.tick() }
-        tick(); refresh()
+        tick()
     }
+    private var tracking: Bool { enabled && !clearing && error == nil && blocked.isEmpty }
+    private func schedule() {
+        let interval = started && monitorSystem
+            ? UsageClock.sampleInterval(tracking: tracking, watchingSites: websites && appID == Self.chromeID) : nil
+        guard timer?.timeInterval != interval else { return }
+        timer?.invalidate(); timer = nil
+        guard let interval else { return }
+        let next = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in self?.tick() }
+        next.tolerance = interval / 5
+        timer = next
+    }
+    /// The Activity window calls these, so nobody pays for reports they cannot see.
+    func beginViewing() { viewers += 1; start(); refresh() }
+    func endViewing() { viewers = max(0, viewers - 1) }
     private let ranking = UsageRankingSnapshot()
     func setEnabled(_ value: Bool) {
-        tick(); enabled = value; defaults.set(value, forKey: "enabled")
+        tick(); flush(); enabled = value; defaults.set(value, forKey: "enabled")
         RotaActionUsage.enabled = value; updateRanking()
         generation += 1; clock.reset(); host = nil; appID = nil
-        if value { error = nil }; tick(); refresh()
+        if value { error = nil }; tick(); refresh(); refreshSummary()
     }
     func setWebsites(_ value: Bool) {
         tick(); websites = value; defaults.set(value, forKey: "chromeDomains")
@@ -99,6 +118,7 @@ final class LocalUsageTracker: ObservableObject {
     }
     func setPersonalize(_ value: Bool) {
         personalize = value; defaults.set(value, forKey: "personalize"); updateRanking()
+        if value { refreshSummary() }
     }
     private func updateRanking() { ranking.update(prediction, current: lastExternalApp, enabled: enabled && personalize && !clearing) }
     static func actionName(_ action: BindingAction) -> String {
@@ -110,17 +130,24 @@ final class LocalUsageTracker: ObservableObject {
         enqueue { db in try db.recordAction(id: id, name: name, category: category, at: now) }
     }
     private func suspend(_ reason: String) {
-        tick(); blocked.insert(reason); clock.reset(); host = nil; generation += 1
-        status = "Paused while this Mac is inactive"; refresh()
+        tick(); flush(); blocked.insert(reason); clock.reset(); host = nil; generation += 1
+        setStatus("Paused while this Mac is inactive"); schedule()
     }
     private func sessionLocked() -> Bool {
         let values = CGSessionCopyCurrentDictionary() as? [String: Any]
         return (values?["CGSSessionScreenIsLocked"] as? Bool) == true || (values?[kCGSessionOnConsoleKey as String] as? Bool) == false
     }
+    private func setStatus(_ value: String) { if status != value { status = value } }
+    private func store(_ intervals: [UsageInterval]) {
+        guard !intervals.isEmpty else { return }
+        enqueue { db in for interval in intervals { try db.append(interval) } }
+    }
+    private func flush() { if let pending = buffer.flush() { store([pending]) } }
     private func tick(captureSite: Bool = true) {
+        defer { schedule() }
         guard enabled, !clearing, error == nil, blocked.isEmpty, !sessionLocked() else {
             clock.reset(); host = nil
-            status = error != nil ? "Tracking paused: storage unavailable" : (enabled ? "Paused" : "Tracking is off")
+            setStatus(error != nil ? "Tracking paused: storage unavailable" : (enabled ? "Paused" : "Tracking is off"))
             return
         }
         let running = NSWorkspace.shared.frontmostApplication
@@ -135,17 +162,14 @@ final class LocalUsageTracker: ObservableObject {
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!)
         let now = Date().timeIntervalSince1970
         let update = clock.sample(.init(wall: now, uptime: ProcessInfo.processInfo.systemUptime, idle: idle, app: app, host: host))
-        if update.interval != nil || update.trimAfter != nil {
-            enqueue { db in
-                if let interval = update.interval { try db.append(interval) }
-                if let trim = update.trimAfter { try db.trim(after: trim) }
-            }
-        }
-        status = idle >= 900 ? "Paused · 15 minutes without input" : "Tracking the active app"
+        if let interval = update.interval { store(buffer.add(interval)) }
+        if let trim = update.trimAfter { flush(); enqueue { db in try db.trim(after: trim) } }
+        setStatus(idle >= 900 ? "Paused · 15 minutes without input" : "Tracking the active app")
         if idle >= 900 { host = nil; generation += 1 }
-        sampleCount += 1
-        if sampleCount % 6 == 0 || update.trimAfter != nil { refresh() }
-        if captureSite, websites, idle < 900, running?.bundleIdentifier == "com.google.Chrome", let pid = running?.processIdentifier {
+        let uptime = ProcessInfo.processInfo.systemUptime
+        if viewers > 0, uptime - lastReport >= 30 || update.trimAfter != nil { refresh() }
+        if lastSummary == 0 || uptime - lastSummary >= 300 { refreshSummary() }
+        if captureSite, websites, idle < 900, running?.bundleIdentifier == Self.chromeID, let pid = running?.processIdentifier {
             captureChrome(pid: pid)
         }
     }
@@ -159,48 +183,67 @@ final class LocalUsageTracker: ObservableObject {
                 DispatchQueue.main.async {
                     self.error = error.localizedDescription; self.clock.reset(); self.generation += 1
                     self.clearing = false
-                    self.status = "Tracking paused: storage unavailable"
+                    self.setStatus("Tracking paused: storage unavailable"); self.schedule()
                 }
             }
         }
     }
+    /// Today's total for the menu-bar panel and, when search uses app history,
+    /// the ranking. Cheap enough to run each time the panel opens.
+    func refreshSummary() {
+        lastSummary = ProcessInfo.processInfo.systemUptime
+        // Opening the panel must not create a database for someone who never opted in.
+        guard enabled || FileManager.default.fileExists(atPath: databaseURL.path) else { return }
+        flush()
+        let now = Date(), version = historyVersion, ranks = enabled && personalize
+        guard let range = Calendar.current.dateInterval(of: .day, for: now) else { return }
+        enqueue { [weak self] db in
+            let today = UsageDatabase.report(try db.intervals(from: range.start.timeIntervalSince1970, to: range.end.timeIntervalSince1970))
+            let prediction = ranks ? UsageDatabase.prediction(try db.intervals(from: now.addingTimeInterval(-30 * 86400).timeIntervalSince1970,
+                to: now.timeIntervalSince1970), now: now.timeIntervalSince1970) : nil
+            DispatchQueue.main.async {
+                guard let self, !self.clearing, version == self.historyVersion else { return }
+                self.today = today
+                if let prediction { self.prediction = prediction; self.updateRanking() }
+            }
+        }
+    }
+    /// Everything the Activity window shows for the chosen day.
     func refresh() {
-        let date = day, now = Date(), version = generation
+        flush()
+        lastReport = ProcessInfo.processInfo.systemUptime
+        let date = day, version = historyVersion
         catalogue = actionCatalogue()
         let calendar = Calendar.current
-        guard let range = calendar.dateInterval(of: .day, for: date), let todayRange = calendar.dateInterval(of: .day, for: now) else { return }
+        guard let range = calendar.dateInterval(of: .day, for: date) else { return }
         enqueue { [weak self] db in
             let report = UsageDatabase.report(try db.intervals(from: range.start.timeIntervalSince1970, to: range.end.timeIntervalSince1970))
-            let today = UsageDatabase.report(try db.intervals(from: todayRange.start.timeIntervalSince1970, to: todayRange.end.timeIntervalSince1970))
             let actions = try db.actions(from: range.start.timeIntervalSince1970, to: range.end.timeIntervalSince1970, category: "action")
             let hotkeys = try db.actions(from: range.start.timeIntervalSince1970, to: range.end.timeIntervalSince1970, category: "hotkey")
-            let prediction = UsageDatabase.prediction(try db.intervals(from: now.addingTimeInterval(-30 * 86400).timeIntervalSince1970, to: now.timeIntervalSince1970), now: now.timeIntervalSince1970)
             DispatchQueue.main.async {
-                guard let self, !self.clearing, version == self.generation else { return }
-                if Calendar.current.isDate(self.day, inSameDayAs: date) { self.report = report }
-                self.today = today; self.prediction = prediction; self.updateRanking()
-                self.actions = actions; self.hotkeys = hotkeys
+                guard let self, !self.clearing, version == self.historyVersion, calendar.isDate(self.day, inSameDayAs: date) else { return }
+                self.report = report; self.actions = actions; self.hotkeys = hotkeys
             }
         }
     }
     func clearHistory() {
         guard !clearing else { return }
-        generation += 1; clearing = true; clock.reset(); host = nil
+        generation += 1; historyVersion += 1; clearing = true; clock.reset(); host = nil; _ = buffer.flush(); schedule()
         prediction = UsagePrediction(); report = UsageReport(); today = UsageReport(); updateRanking()
         actions = []; hotkeys = []
         enqueue { [weak self] db in
             try db.clear()
-            DispatchQueue.main.async { self?.clearing = false; self?.error = nil; self?.tick(); self?.refresh() }
+            DispatchQueue.main.async { self?.clearing = false; self?.error = nil; self?.tick(); self?.refresh(); self?.refreshSummary() }
         }
     }
     func prepareToQuit() async {
-        tick(captureSite: false); timer?.invalidate(); timer = nil; clock.reset(); generation += 1
+        tick(captureSite: false); flush(); timer?.invalidate(); timer = nil; clock.reset(); generation += 1
         RotaActionUsage.enabled = false
         await withCheckedContinuation { continuation in writer.async { continuation.resume() } }
     }
     /// Permission may be requested only by this explicit button, never a poll.
     func allowChrome() {
-        guard NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome").first != nil else {
+        guard NSRunningApplication.runningApplications(withBundleIdentifier: Self.chromeID).first != nil else {
             status = "Open Chrome, then allow website access."; return
         }
         browser.async { [weak self] in
@@ -211,8 +254,9 @@ final class LocalUsageTracker: ObservableObject {
             }
         }
     }
+    private static let chromeID = "com.google.Chrome"
     private static func chromePermission(ask: Bool) -> OSStatus {
-        let target = NSAppleEventDescriptor(bundleIdentifier: "com.google.Chrome")
+        let target = NSAppleEventDescriptor(bundleIdentifier: chromeID)
         return AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, ask)
     }
     private func captureChrome(pid: pid_t) {

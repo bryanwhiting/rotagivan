@@ -152,6 +152,8 @@ enum UpdateInstall {
 
     enum Failure: LocalizedError {
         case downloadFailed(String)
+        case server(Int)
+        case diskFull(neededMegabytes: Int)
         case checksumMismatch
         case archiveLayout
         case wrongBundle(String)
@@ -160,13 +162,111 @@ enum UpdateInstall {
 
         var errorDescription: String? {
             switch self {
-            case .downloadFailed(let why): return "The download failed: \(why)"
-            case .checksumMismatch: return "The downloaded file does not match the published checksum."
-            case .archiveLayout: return "The download did not contain exactly one app."
+            case .downloadFailed(let why): return why
+            case .server(let status): return "rotahud.com couldn't send the update (HTTP \(status))."
+            case .diskFull(let megabytes): return "There isn't enough free disk space. Free up \(megabytes) MB and try again."
+            case .checksumMismatch: return "The download was damaged twice in a row, so it wasn't installed."
+            case .archiveLayout: return "The download couldn't be unpacked into one app."
             case .wrongBundle(let why): return "The download is not the expected release: \(why)"
             case .signature(let why): return "The download is not signed like this copy of Rota: \(why)"
             case .swapFailed(let why): return "Rota could not be replaced: \(why)"
             }
+        }
+    }
+
+    /// Plain words for a connection problem, shared by the check and the download.
+    static func explain(_ error: Error) -> String {
+        if let failure = error as? Failure { return failure.localizedDescription }
+        let code = (error as? URLError)?.code
+        switch code {
+        case .notConnectedToInternet?, .dataNotAllowed?, .internationalRoamingOff?:
+            return "This Mac is offline."
+        case .timedOut?, .networkConnectionLost?:
+            return "The connection to rotahud.com dropped."
+        case .cannotFindHost?, .dnsLookupFailed?, .cannotConnectToHost?:
+            return "Rota can't reach rotahud.com. Check your connection, VPN or firewall."
+        case .secureConnectionFailed?, .serverCertificateUntrusted?, .serverCertificateHasBadDate?,
+             .serverCertificateNotYetValid?, .serverCertificateHasUnknownRoot?:
+            return "Rota can't make a secure connection to rotahud.com. Check this Mac's date and any proxy or security app."
+        case .badServerResponse?:
+            return "rotahud.com sent an unexpected answer. Try again in a few minutes."
+        default:
+            return error is DecodingError ? "rotahud.com sent an unexpected answer. Try again in a few minutes." : error.localizedDescription
+        }
+    }
+
+    /// Problems that usually pass, so the download is tried again.
+    static func isTransient(_ error: Error) -> Bool {
+        if case Failure.server(let status)? = error as? Failure { return status == 408 || status == 429 || status >= 500 }
+        switch (error as? URLError)?.code {
+        case .notConnectedToInternet?, .timedOut?, .networkConnectionLost?, .cannotFindHost?, .dnsLookupFailed?, .cannotConnectToHost?:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Room for the archive, the unpacked bundle and the copy beside the installed app.
+    static func requiredBytes(archiveSize: Int?) -> Int64 { max(200_000_000, Int64(archiveSize ?? 0) * 12) }
+
+    static func checkSpace(archiveSize: Int?, at folders: [URL]) throws {
+        let needed = requiredBytes(archiveSize: archiveSize)
+        for folder in folders {
+            // An unreadable or zero answer (some network volumes) is not treated as full.
+            guard let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage,
+                  free > 0, free < needed else { continue }
+            throw Failure.diskFull(neededMegabytes: Int((needed - free) / 1_000_000) + 1)
+        }
+    }
+
+    static let retryDelays: [TimeInterval] = [1, 3, 8, 20]
+
+    /// Downloads `url`, continuing a dropped transfer from where it stopped
+    /// (or from the start when the server or the partial file can't resume).
+    static func download(_ url: URL, session: URLSession, delays: [TimeInterval] = retryDelays) async throws -> URL {
+        var request = URLRequest(url: url)
+        request.setValue("Rota/\(AppVersion.version) (\(AppVersion.build))", forHTTPHeaderField: "User-Agent")
+        var partial: Data?
+        var attempt = 0
+        while true {
+            let resuming = partial != nil
+            do {
+                let (file, response) = try await partial.asyncDownload(request, session: session)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if status == 200 || status == 206 { return file }
+                try? FileManager.default.removeItem(at: file)
+                partial = nil
+                throw Failure.server(status)
+            } catch {
+                partial = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data
+                // A partial file that can't be continued is worth one clean start.
+                guard attempt < delays.count, isTransient(error) || resuming else {
+                    throw error is Failure ? error : Failure.downloadFailed(explain(error))
+                }
+            }
+            try await Task.sleep(nanoseconds: UInt64(delays[attempt] * 1_000_000_000))
+            attempt += 1
+        }
+    }
+
+    /// Downloads the archive to `destination` and checks it; a damaged file is fetched once more.
+    static func fetch(_ plan: Plan, to destination: URL, session: URLSession, delays: [TimeInterval] = retryDelays) async throws {
+        for _ in 0..<2 {
+            let file = try await download(plan.archive, session: session, delays: delays)
+            try? FileManager.default.removeItem(at: destination)
+            try FileManager.default.moveItem(at: file, to: destination)
+            if try sha256(ofFileAt: destination) == plan.sha256 { return }
+        }
+        throw Failure.checksumMismatch
+    }
+
+    /// Staging folders left behind by an update that was cut short.
+    static func removeStaleStaging(in folder: URL = FileManager.default.temporaryDirectory, now: Date = Date()) {
+        let contents = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for item in contents where item.lastPathComponent.hasPrefix("rota-update-") {
+            guard let modified = try? item.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  now.timeIntervalSince(modified) > 24 * 60 * 60 else { continue }
+            try? FileManager.default.removeItem(at: item)
         }
     }
 
@@ -194,25 +294,40 @@ enum UpdateInstall {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    /// The script that waits for this process to exit, swaps the bundles
-    /// (keeping the old one until the copy succeeded) and reopens the app.
-    static func swapScript(pid: Int32, staged: URL, target: URL, stagingDirectory: URL) -> String {
+    /// Where the swap script leaves its reason when it could not replace the
+    /// app; the reopened copy shows it once.
+    static let swapFailureKey = "update.swapFailure"
+
+    /// The script that waits for this process to exit, copies the new bundle
+    /// beside the old one, then swaps the two by renaming, so an interrupted
+    /// copy never leaves a half-written app. On any failure the old copy stays
+    /// in place, is reopened, and says why.
+    static func swapScript(pid: Int32, staged: URL, target: URL, stagingDirectory: URL, defaultsDomain: String = "local.rota") -> String {
         let s = shellQuote(staged.path), t = shellQuote(target.path), d = shellQuote(stagingDirectory.path)
         return """
         #!/bin/sh
+        new=\(t).new.$$
+        old=\(t).previous.$$
+        fail() {
+          /bin/rm -rf "$new"
+          /usr/bin/defaults write \(shellQuote(defaultsDomain)) \(swapFailureKey) "$1"
+          /usr/bin/open \(t)
+          /bin/rm -rf \(d)
+          exit 1
+        }
         n=0
         while /bin/kill -0 \(pid) 2>/dev/null; do
-          n=$((n + 1)); [ $n -gt 150 ] && /bin/kill -TERM \(pid) 2>/dev/null
-          [ $n -gt 200 ] && break
+          n=$((n + 1)); [ $n -eq 150 ] && /bin/kill -TERM \(pid) 2>/dev/null
+          [ $n -gt 250 ] && fail "Rota did not quit in time."
           /bin/sleep 0.2
         done
-        old=\(t).previous.$$
-        /bin/mv \(t) "$old" || exit 1
-        if /usr/bin/ditto \(s) \(t); then
-          /bin/rm -rf "$old"
-        else
-          /bin/rm -rf \(t); /bin/mv "$old" \(t); exit 1
+        /usr/bin/ditto \(s) "$new" || fail "The new version could not be copied. Check free disk space and that you can change the folder Rota is in."
+        /bin/mv \(t) "$old" || fail "macOS did not allow the installed copy to be moved."
+        if ! /bin/mv "$new" \(t); then
+          /bin/mv "$old" \(t)
+          fail "macOS did not allow the new version to be put in place."
         fi
+        /bin/rm -rf "$old"
         /usr/bin/open \(t)
         /bin/rm -rf \(d)
 
@@ -289,24 +404,24 @@ enum UpdateInstall {
     }
 
     /// Downloads and stages the release; returns the staged bundle and its
-    /// staging directory. Everything is verified before anything is replaced.
+    /// staging directory. Everything is verified before anything is replaced,
+    /// and a failed attempt leaves nothing behind.
     static func stage(_ plan: Plan, manifest: ReleaseManifest, session: URLSession) async throws -> (app: URL, directory: URL) {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("rota-update-\(UUID().uuidString)")
+        let temporary = FileManager.default.temporaryDirectory
+        try checkSpace(archiveSize: manifest.zip?.size, at: [temporary, Bundle.main.bundleURL.deletingLastPathComponent()])
+        let directory = temporary.appendingPathComponent("rota-update-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        var request = URLRequest(url: plan.archive)
-        request.setValue("Rota/\(AppVersion.version) (\(AppVersion.build))", forHTTPHeaderField: "User-Agent")
-        let (downloaded, response): (URL, URLResponse)
         do {
-            (downloaded, response) = try await session.download(for: request)
+            return (try await stage(plan, manifest: manifest, session: session, in: directory), directory)
         } catch {
-            throw Failure.downloadFailed(error.localizedDescription)
+            try? FileManager.default.removeItem(at: directory)
+            throw error
         }
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw Failure.downloadFailed("HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
-        }
+    }
+
+    private static func stage(_ plan: Plan, manifest: ReleaseManifest, session: URLSession, in directory: URL) async throws -> URL {
         let archive = directory.appendingPathComponent("Rota.zip")
-        try FileManager.default.moveItem(at: downloaded, to: archive)
-        guard try sha256(ofFileAt: archive) == plan.sha256 else { throw Failure.checksumMismatch }
+        try await fetch(plan, to: archive, session: session)
 
         let unpacked = directory.appendingPathComponent("unpacked")
         guard try run("/usr/bin/ditto", ["-x", "-k", archive.path, unpacked.path]) == 0 else { throw Failure.archiveLayout }
@@ -323,7 +438,7 @@ enum UpdateInstall {
             throw Failure.wrongBundle("it is \(info["CFBundleShortVersionString"] ?? "?") (\(info["CFBundleVersion"] ?? "?")), not \(manifest.identity)")
         }
         try verify(bundle: app, satisfies: try requirementOfRunningCode())
-        return (app, directory)
+        return app
     }
 
     /// Hands the swap to a detached shell and returns; the caller terminates the app.
@@ -339,6 +454,14 @@ enum UpdateInstall {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do { try process.run() } catch { throw Failure.swapFailed(error.localizedDescription) }
+    }
+}
+
+private extension Optional where Wrapped == Data {
+    /// Continues from resume data when there is some, else starts the request.
+    func asyncDownload(_ request: URLRequest, session: URLSession) async throws -> (URL, URLResponse) {
+        if let self { return try await session.download(resumeFrom: self) }
+        return try await session.download(for: request)
     }
 }
 
@@ -362,10 +485,14 @@ final class UpdateChecker: ObservableObject {
     /// last successful check), so the menu-bar panel can offer it after
     /// "Later" or "Skip This Version".
     @Published private(set) var available: ReleaseManifest?
+    /// An update is being downloaded and verified.
+    @Published private(set) var installing = false
 
     private let defaults = UserDefaults.standard
     private let skippedKey = "update.skippedVersion"
     private let lastCheckKey = "update.lastCheck"
+    /// Why the last check or install failed; scripts/install-release.sh reads it.
+    private let lastErrorKey = "update.lastError"
     private var timer: Timer?
     private var checking = false
 
@@ -397,6 +524,15 @@ final class UpdateChecker: ObservableObject {
         guard automaticChecksAllowed else {
             log.info("Update checks off for \(Bundle.main.bundleURL.path, privacy: .public)")
             return
+        }
+        UpdateInstall.removeStaleStaging()
+        if let reason = defaults.string(forKey: UpdateInstall.swapFailureKey) {
+            defaults.removeObject(forKey: UpdateInstall.swapFailureKey)
+            defaults.set(reason, forKey: lastErrorKey)
+            log.error("The last update was not installed: \(reason, privacy: .public)")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                self?.reportFailure("Rota wasn't updated", "\(reason) You're still on \(AppVersion.version).") { self?.checkNow() }
+            }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.checkIfDue() }
         // Hourly wake-ups; a network request happens only when a day has passed.
@@ -435,17 +571,20 @@ final class UpdateChecker: ObservableObject {
     /// menu. It ignores "Skip This Version" like a manual check but stays
     /// silent when there is nothing to do.
     private func check(userInitiated: Bool, requested: Bool = false, installWithoutPrompt: Bool = false) async {
-        guard !checking else { log.notice("Update check skipped: one is already running"); return }
+        guard !checking, !installing else { log.notice("Update check skipped: one is already running"); return }
         checking = true
         defer { checking = false }
+        defaults.removeObject(forKey: lastErrorKey)
         let reportOutcome = userInitiated && !requested
         let manifest: ReleaseManifest
         do {
             manifest = try await fetchManifest()
         } catch {
             log.error("Update check failed: \(error.localizedDescription, privacy: .public)")
+            let reason = UpdateInstall.explain(error)
+            defaults.set(reason, forKey: lastErrorKey)
             // Automatic checks fail silently and retry on the next hourly wake-up.
-            if reportOutcome { report("Couldn't check for updates", "Rota couldn't reach rotahud.com. Check your connection and try again.") }
+            if reportOutcome { report("Couldn't check for updates", reason) }
             return
         }
         defaults.set(Date(), forKey: lastCheckKey)
@@ -463,7 +602,7 @@ final class UpdateChecker: ObservableObject {
             return
         case .prompt:
             if installWithoutPrompt, let plan = installPlan(for: manifest) {
-                await install(plan, manifest: manifest)
+                await install(plan, manifest: manifest, silent: true)
             } else {
                 prompt(manifest)
             }
@@ -530,7 +669,11 @@ final class UpdateChecker: ObservableObject {
         }
     }
 
-    private func install(_ plan: UpdateInstall.Plan, manifest: ReleaseManifest) async {
+    /// `silent`: the requesting script reads the failure and installs directly,
+    /// so no alert blocks the app from quitting.
+    private func install(_ plan: UpdateInstall.Plan, manifest: ReleaseManifest, silent: Bool = false) async {
+        guard !installing else { return }
+        installing = true
         do {
             log.notice("Installing \(manifest.identity, privacy: .public) from \(plan.archive.absoluteString, privacy: .public)")
             let staged = try await UpdateInstall.stage(plan, manifest: manifest, session: downloadSession)
@@ -538,16 +681,29 @@ final class UpdateChecker: ObservableObject {
             log.notice("Update verified; quitting so the swap can run")
             NSApp.terminate(nil)
         } catch {
-            log.error("Update install failed: \(error.localizedDescription, privacy: .public)")
-            let alert = NSAlert()
-            alert.messageText = "Couldn't install Rota \(manifest.version)"
-            alert.informativeText = "\(error.localizedDescription)\n\nYou can download it from rotahud.com instead."
-            alert.addButton(withTitle: "Open Download Page")
-            alert.addButton(withTitle: "Later")
-            NSApp.activate(ignoringOtherApps: true)
-            if alert.runModal() == .alertFirstButtonReturn {
-                NSWorkspace.shared.open(Self.downloadPageURL)
+            installing = false
+            let reason = UpdateInstall.explain(error)
+            log.error("Update install failed: \(reason, privacy: .public)")
+            defaults.set(reason, forKey: lastErrorKey)
+            guard !silent else { return }
+            reportFailure("Couldn't install Rota \(manifest.version)", "\(reason)\n\nThis copy of Rota hasn't changed.") { [weak self] in
+                Task { await self?.install(plan, manifest: manifest) }
             }
+        }
+    }
+
+    private func reportFailure(_ title: String, _ message: String, retry: @escaping () -> Void) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "Try Again")
+        alert.addButton(withTitle: "Later")
+        alert.addButton(withTitle: "Open Download Page")
+        NSApp.activate(ignoringOtherApps: true)
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: retry()
+        case .alertThirdButtonReturn: NSWorkspace.shared.open(Self.downloadPageURL)
+        default: break
         }
     }
 

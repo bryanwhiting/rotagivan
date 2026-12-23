@@ -32,51 +32,92 @@ website and SyncBackend checks when those directories changed.
 ## Shipping a change
 
 ```sh
-scripts/tag-release.sh                         # 1.1.250 -> 1.1.251, build + 1
-scripts/tag-release.sh --notes "Faster HUD" --notes "Fix sync after sleep"
-scripts/tag-release.sh 1.2.0 --skip-tests
+scripts/tag-release.sh --notes "Faster HUD" --notes "Fix sync after sleep"   # 1.1.250 -> 1.1.251, build + 1
+scripts/tag-release.sh 1.2.0        # explicit version
+scripts/tag-release.sh --dry-run    # the same, but nothing leaves this Mac
+scripts/tag-release.sh --resume     # finish a release that stopped partway
+scripts/tag-release.sh --status     # what is tagged, published and installed
 ```
 
-One command takes a clean, pushed `main` to the new version running on this
-Mac:
+One command takes a clean `main` to the new version running on this Mac:
 
-1. runs `zsh Rota/test.sh` (skip with `--skip-tests`);
-2. bumps `CFBundleShortVersionString` / `CFBundleVersion` in `Rota/Info.plist`,
-   commits `Release X.Y.Z (N)` and makes the annotated tag `vX.Y.Z`, whose body
-   is the release notes (given with `--notes`/`--notes-file`, otherwise the
-   commit subjects since the previous release);
-3. builds, signs, packages and publishes, either **in CI** or **on this Mac**
-   (below). Nothing is pushed until the build has succeeded;
-4. runs `scripts/install-release.sh`, which asks the running Rota to update
-   itself through its updater, and falls back to installing the published zip
-   directly (same checks) if the app does not finish within three minutes.
+1. **Preflight** (seconds; alone with `--preflight`): tools, GitHub login, on
+   `main` and not behind, app sources committed, version free and newer, the
+   previous release really published, signing identity in the Keychain, notary
+   and Cloudflare credentials, disk space. Every problem is listed at once, and
+   nothing has been changed yet.
+2. **Tests**: `scripts/test-release.sh` and `zsh Rota/test.sh`. A pass is
+   remembered in `release/tests-passed` for those exact sources and toolchain,
+   so a dry run or a failed release does not make you wait for them again
+   (`--rerun-tests` repeats them, `--skip-tests` skips them).
+3. **Version**: bumps `CFBundleShortVersionString` / `CFBundleVersion` in
+   `Rota/Info.plist`, commits `Release X.Y.Z (N)` and makes the annotated tag
+   `vX.Y.Z`, whose body is the release notes (`--notes`/`--notes-file`,
+   otherwise the commit subjects since the previous release).
+4. **Build, publish, verify**, either in CI or on this Mac (below). Local
+   releases are built and packaged before anything is pushed, and the package
+   that was checked is the one uploaded, byte for byte.
+5. **Install**: `scripts/install-release.sh` asks the running Rota to update
+   itself, and installs the published zip directly (same checks) if the app
+   reports a problem or does not finish within three minutes.
+6. **Summary**: tag, live download, GitHub release, installed copy and the time
+   each step took. It exits with an error unless all of them hold.
 
-`scripts/install-release.sh --check` compares the installed and published
-versions without changing anything.
+### When something fails
+
+- **Before the package is ready** the release commit and tag are removed; fix
+  the problem and run the same command again.
+- **After that** (push, upload, GitHub or install) they are kept. Run
+  `scripts/tag-release.sh --resume`: each step first looks at what is already
+  done, so nothing is rebuilt or uploaded twice. If the local package is gone
+  it is fetched from rotahud.com when published, or rebuilt from the tag in a
+  temporary worktree. A failed CI release has only its failed jobs rerun.
+- **If someone pushed to `main` meanwhile**, the release commit and tag are
+  removed; pull and release again.
+
+Until `latest.json` is uploaded, last, customers keep getting the previous
+release. A new release refuses to start while the last one is unfinished, and
+two cannot run at once.
+
+### Dry run
+
+`--dry-run` runs the preflight and tests, then builds, signs and packages the
+bumped version in a temporary worktree and rehearses the customer install. The
+package is left in `release/dry-run`; nothing is committed, tagged, pushed,
+uploaded or installed. It works from any branch, carrying on past preflight
+problems that do not prevent a build, but still exits with an error if a real
+release would stop.
+
+`scripts/install-release.sh --check` compares the installed, running and
+published copies without changing anything, and exits 1 unless they match.
 
 ### Where releases are built
 
 - **On this Mac** while there is no Developer ID in GitHub's secrets. The
   development signing key ("Rotagivan Development") was created
   non-extractable, so it cannot be copied to a CI runner. `tag-release.sh`
-  builds with `scripts/release.sh --no-publish`, pushes, publishes with
-  `scripts/release.sh --skip-build`, rehearses a customer install with
-  `scripts/test-install.sh`, and creates the GitHub release.
+  builds with `scripts/release.sh --no-publish`, rehearses a customer install
+  of the package with `scripts/test-install.sh`, pushes, uploads that package
+  with `scripts/release.sh --publish-only`, and creates the GitHub release with
+  `scripts/github-release.sh`.
 - **In CI** once `scripts/developer-id-setup.sh secrets` has stored the
   Developer ID identity and notary key (docs/developer-id.md).
   `tag-release.sh` pushes the tag and follows `.github/workflows/release.yml`,
   which imports the identity into a throw-away keychain, builds with
   `ROTA_SIGN_IDENTITY`, re-signs with the hardened runtime and a secure
-  timestamp, notarizes and staples the app and disk image, publishes,
-  requires Gatekeeper to accept a quarantined download
-  (`test-install.sh --require-gatekeeper`), and creates the GitHub release with
-  the tag's notes. Without the secrets the workflow's gate job notes that the
+  timestamp, notarizes and staples the app and disk image, and requires
+  Gatekeeper to accept a quarantined copy (`test-install.sh
+  --require-gatekeeper`). A second job publishes that package and creates the
+  GitHub release, so rerunning a failed publish never rebuilds. Without the secrets the workflow's gate job notes that the
   tag was published from the Mac and skips the build.
 
 `scripts/release.sh` writes `release/<version>-<build>/` (DMG, zip,
 `latest.json`) and uploads to the `rotagivan-releases` R2 bucket, `latest.json`
-last so it never points at a missing file. It refuses to publish a Developer
-ID build that is not notarized.
+last so it never points at a missing file, then downloads the live DMG, zip and
+download page and checks them against it (alone: `scripts/release.sh
+--verify`). It refuses to publish a Developer ID build that is not notarized, a
+commit that is not the version's tag, a version older than the live one, or
+different files under a version that is already live.
 
 ### The manifest
 
@@ -125,9 +166,15 @@ installed copy sits in a writable folder such as `/Applications`, **Install and
 Relaunch** downloads the zip, checks its SHA-256 against `latest.json`,
 confirms the bundle identifier and version, verifies the new bundle against
 the running copy's own designated requirement, then hands the swap to a small
-shell script and quits. The script waits for the process to exit, moves the
-old bundle aside, copies the new one in (restoring the old one if that fails),
-reopens Rota and deletes its staging folder. Files the app downloads carry no
+shell script and quits. The script waits for the process to exit, copies the
+new bundle beside the old one, swaps the two by renaming, reopens Rota and
+deletes its staging folder. If any of that fails the old copy stays, reopens
+and says why.
+
+A dropped download continues from where it stopped, up to four times over about
+half a minute, and a damaged one is fetched once more. Free space is checked
+first. When it still fails, the alert gives the reason in plain words with
+**Try Again** and **Open Download Page**. Files the app downloads carry no
 quarantine flag, and the matching signature keeps the TCC grants.
 
 `scripts/install-release.sh` triggers the same path with a distributed
@@ -143,7 +190,8 @@ key to each build's code hash; see docs/developer-id.md). Choose **Always
 Allow**. Releases signed with an Apple Development or Developer ID certificate
 do not ask. Until that prompt is answered the app is not running, so a nudge from
 `install-release.sh` goes unanswered and the script installs directly after
-20 seconds. The updater logs to
+20 seconds. Problems are also kept in the `update.lastError` default, which
+the script reports instead of waiting. The updater logs to
 `log show --predicate 'subsystem == "local.rota" && category == "update"'`.
 
 A move to a new signer (self-signed to Apple Development or Developer ID, or a

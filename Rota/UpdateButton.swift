@@ -8,12 +8,13 @@ struct SidebarUpdateButton: View {
     var collapsed: Bool
 
     var body: some View {
-        UpdateSidebarRow(release: updates.available, collapsed: collapsed) { UpdateChecker.shared.checkNow() }
+        UpdateSidebarRow(release: updates.available, installing: updates.installing, collapsed: collapsed) { UpdateChecker.shared.checkNow() }
     }
 }
 
 struct UpdateSidebarRow: View {
     var release: ReleaseManifest?
+    var installing = false
     var collapsed: Bool
     var action: () -> Void
 
@@ -29,7 +30,7 @@ struct UpdateSidebarRow: View {
                 }
                 .frame(width: 20, height: 20)
                 if !collapsed {
-                    Text(release.map { "Update to \($0.version)" } ?? "Get latest")
+                    Text(installing ? "Updating…" : release.map { "Update to \($0.version)" } ?? "Get latest")
                         .fontWeight(available ? .semibold : .regular)
                         .lineLimit(1)
                     Spacer(minLength: 0)
@@ -44,9 +45,10 @@ struct UpdateSidebarRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(installing)
         .help(release.map { "Rota \($0.version) (\($0.build)) is available. Click to install it and relaunch." }
               ?? "Check rotahud.com for a newer Rota")
-        .accessibilityLabel(release.map { "Update to Rota \($0.version)" } ?? "Get the latest Rota")
+        .accessibilityLabel(installing ? "Updating Rota" : release.map { "Update to Rota \($0.version)" } ?? "Get the latest Rota")
         .accessibilityIdentifier("settings-get-latest")
     }
 }

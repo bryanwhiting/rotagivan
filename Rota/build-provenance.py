@@ -49,7 +49,7 @@ def snapshot(repo, roots):
             entries[os.fsdecode(name)] = (mode, kind, oid)
     algorithm = "sha1" if len(commit) == 40 else "sha256"
     inputs = []
-    dirty = False
+    changed = []
     for name in paths:
         path = repo / name
         if path.is_symlink():
@@ -57,10 +57,11 @@ def snapshot(repo, roots):
         data = path.read_bytes()
         mode = "100755" if path.stat().st_mode & 0o111 else "100644"
         oid = hashlib.new(algorithm, b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
-        dirty |= entries.get(name) != (mode, "blob", oid)
+        if entries.get(name) != (mode, "blob", oid):
+            changed.append(name)
         inputs.append({"path": name, "sha256": hashlib.sha256(data).hexdigest(), "mode": mode})
     digest = hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return {"commit": commit, "dirty": dirty, "inputSHA256": digest, "inputs": inputs}
+    return {"commit": commit, "dirty": bool(changed), "changedInputs": changed, "inputSHA256": digest, "inputs": inputs}
 
 
 def relative(repo, value):
@@ -116,6 +117,8 @@ def main():
     args.output.write_bytes(plistlib.dumps(info, sort_keys=False))
     args.manifest.write_text(json.dumps(captured, indent=2) + "\n")
     print("Build provenance: " + display + " (" + build + ")\nGit commit: " + captured["commit"])
+    if captured["changedInputs"]:
+        print("Uncommitted inputs: " + ", ".join(captured["changedInputs"]))
 
 
 if __name__ == "__main__":

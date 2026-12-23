@@ -5,6 +5,17 @@ import Foundation
 /// Drive, Dropbox, a git repository, or just this Mac. API keys never enter the
 /// file; they come from `~/.env`.
 actor SettingsFile {
+    /// Another version of the file that a sync service set aside.
+    struct ConflictCopy {
+        var url: URL
+        var modified: Date
+        var retire: () -> Void
+        static func iCloud(_ file: URL) -> [Self] {
+            (NSFileVersion.unresolvedConflictVersionsOfItem(at: file) ?? []).map { version in
+                Self(url: version.url, modified: version.modificationDate ?? .distantPast) { version.isResolved = true; try? version.remove() }
+            }
+        }
+    }
     enum Failure: Error, LocalizedError, Equatable {
         case git(String), notRepository, gitUnavailable, downloading, tooLarge
         var errorDescription: String? {
@@ -25,12 +36,14 @@ actor SettingsFile {
     private let device: String
     private(set) var gitMessage: String?
     /// iCloud conflict versions already folded in; retired once the result is saved.
-    private var combined: [NSFileVersion] = []
+    private var combined: [ConflictCopy] = []
+    private let conflicts: @Sendable (URL) -> [ConflictCopy]
 
-    init(folder: URL, git: GitRunner = GitRunner(), device: String = "this Mac") {
+    init(folder: URL, git: GitRunner = GitRunner(), device: String = "this Mac",
+         conflicts: @escaping @Sendable (URL) -> [ConflictCopy] = ConflictCopy.iCloud) {
         // Dotfile setups link the folder or the file; follow the link instead of replacing it.
         self.folder = folder.resolvingSymlinksInPath()
-        self.git = git; self.device = device
+        self.git = git; self.device = device; self.conflicts = conflicts
     }
 
     // MARK: Read and write
@@ -63,10 +76,11 @@ actor SettingsFile {
     }
 
     /// Reads the file and folds in every other copy a sync service left behind.
+    /// `base` is the version those copies started from.
     func fetch(known: String?, base: SettingsTree?) throws -> SyncRemote {
         guard let (data, modified) = try read() else { return SyncRemote(token: "", content: .empty) }
         let token = SyncFiles.digest(data)
-        let copies = NSFileVersion.unresolvedConflictVersionsOfItem(at: file) ?? []
+        let copies = conflicts(file)
         combined = []
         if token == known, copies.isEmpty { return SyncRemote(token: token, content: .unchanged) }
         do {
@@ -74,7 +88,7 @@ actor SettingsFile {
             let original = document.tree
             for copy in copies {
                 guard let data = try? Data(contentsOf: copy.url),
-                      let other = try? Self.document(data, modified: copy.modificationDate ?? .distantPast) else { continue }
+                      let other = try? Self.document(data, modified: copy.modified) else { continue }
                 document = try Self.combine(document, other, base: base)
                 combined.append(copy)
             }
@@ -110,7 +124,7 @@ actor SettingsFile {
                 try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
             }
         }
-        for copy in combined { copy.isResolved = true; try? copy.remove() }
+        for copy in combined { copy.retire() }
         combined = []
         return digest
     }
@@ -145,23 +159,47 @@ actor SettingsFile {
         }
     }
     private func commit() async throws -> Bool {
-        let paths = [Self.name] + (FileManager.default.fileExists(atPath: folder.appendingPathComponent(".gitignore").path) ? [".gitignore"] : [])
-        guard exists() else { return false }
+        let paths = [Self.name, ".gitignore"].filter { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path) }
+        guard !paths.isEmpty else { return false }
         try await git.run(["add", "--"] + paths, in: folder)
         guard try await !git.run(["status", "--porcelain", "--"] + paths, in: folder).isEmpty else { return false }
         try await git.run(["commit", "-q", "-m", "Rota settings from \(device)", "--"] + paths, in: folder)
         return true
     }
-    private func upstream() async -> String? {
-        try? await git.run(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], in: folder)
+    /// The branch other Macs push to: the one configured, or else the branch of
+    /// the same name on `remote`, for a folder joined with `git remote add`.
+    private func upstream(_ remote: String) async -> String? {
+        if let configured = try? await git.run(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], in: folder) { return configured }
+        guard let branch = try? await git.run(["symbolic-ref", "--short", "HEAD"], in: folder),
+              (try? await git.run(["rev-parse", "--verify", "-q", "refs/remotes/\(remote)/\(branch)"], in: folder)) != nil else { return nil }
+        return remote + "/" + branch
+    }
+    /// The person's own unfinished git work is theirs: committing into a rebase
+    /// or aborting a merge they are resolving would destroy it.
+    private func requireIdleRepository() async throws {
+        let path = try await git.run(["rev-parse", "--absolute-git-dir"], in: folder)
+        let unfinished = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"]
+        if unfinished.contains(where: { FileManager.default.fileExists(atPath: path + "/" + $0) }) {
+            throw Failure.git("A git merge or rebase is unfinished in this folder. Finish it, then sync again.")
+        }
+        guard (try? await git.run(["symbolic-ref", "-q", "HEAD"], in: folder)) != nil else {
+            throw Failure.git("This git repository is not on a branch. Check one out, then sync again.")
+        }
     }
     /// Brings in commits from other Macs. Two histories that both changed the
     /// settings are combined setting by setting, not line by line.
     func pull() async throws {
         guard isRepository else { throw Failure.notRepository }
-        guard await remoteName() != nil else { gitMessage = "No remote configured."; return }
-        try await git.run(["fetch", "-q"], in: folder)
-        guard let upstream = await upstream() else { gitMessage = "Nothing to pull yet."; return }
+        guard let remote = await remoteName() else { gitMessage = "No remote configured."; return }
+        try await requireIdleRepository()
+        try await git.run(["fetch", "-q"] + (await upstream(remote) == nil ? [remote] : []), in: folder)
+        guard let upstream = await upstream(remote) else { gitMessage = "Nothing to pull yet."; return }
+        // A mistake in the file is for the person to fix, not for a merge to replace.
+        if let current = try read() { _ = try Self.document(current.data, modified: current.modified) }
+        if (try? await git.run(["rev-parse", "--verify", "-q", "HEAD"], in: folder)) == nil, try await !commit() {
+            try await git.run(["merge", "-q", "--ff-only", upstream], in: folder)
+            gitMessage = "Pulled from \(upstream)."; return
+        }
         let counts = try await git.run(["rev-list", "--left-right", "--count", "HEAD...\(upstream)"], in: folder).split(whereSeparator: \.isWhitespace).compactMap { Int($0) }
         guard counts.count == 2, counts[1] > 0 else { gitMessage = "Up to date with \(upstream)."; return }
         _ = try await commit() // An uncommitted edit would stop git from merging.
@@ -169,16 +207,21 @@ actor SettingsFile {
         if ahead == "0" {
             try await git.run(["merge", "-q", "--ff-only", upstream], in: folder)
         } else {
-            func version(_ commit: String) async -> SyncDocument? {
+            func version(_ commit: String) async throws -> SyncDocument? {
                 guard let text = try? await git.run(["show", "\(commit):./\(Self.name)"], in: folder) else { return nil }
                 let stamp = (try? await git.run(["log", "-1", "--format=%ct", commit, "--", Self.name], in: folder)).flatMap(Double.init) ?? 0
-                return try? Self.document(Data(text.utf8), modified: Date(timeIntervalSince1970: stamp))
+                return try Self.document(Data(text.utf8), modified: Date(timeIntervalSince1970: stamp))
             }
-            let ancestor = try await git.run(["merge-base", "HEAD", upstream], in: folder)
-            let mine = await version("HEAD"), theirs = await version(upstream), base = await version(ancestor)
+            // No common commit: this folder was set up separately. Joining loads
+            // the shared copy, as the first sync does everywhere else.
+            let ancestor = try? await git.run(["merge-base", "HEAD", upstream], in: folder)
+            let mine = try? await version("HEAD"), theirs: SyncDocument?
+            do { theirs = try await version(upstream) }
+            catch { throw Failure.git("The settings.yaml in \(upstream) can’t be loaded: \(error.localizedDescription) Update Rota on this Mac or fix that file, then sync again.") }
             let combined: SyncDocument?
-            if let mine, let theirs { combined = try Self.combine(mine, theirs, base: base?.tree) } else { combined = mine ?? theirs }
-            do { try await git.run(["merge", "-q", "--no-edit", "-X", "ours", upstream], in: folder) }
+            if let ancestor, let mine, let theirs { combined = try Self.combine(mine, theirs, base: (try? await version(ancestor))?.tree) }
+            else { combined = ancestor == nil ? theirs ?? mine : mine ?? theirs }
+            do { try await git.run(["merge", "-q", "--no-edit", "-X", "ours"] + (ancestor == nil ? ["--allow-unrelated-histories"] : []) + [upstream], in: folder) }
             catch {
                 _ = try? await git.run(["merge", "--abort"], in: folder)
                 throw Failure.git("Other files in this repository conflict. Resolve them with git, then sync again. " + error.localizedDescription)
@@ -191,10 +234,11 @@ actor SettingsFile {
     /// combining with another Mac's push that got there first.
     func commitAndPush() async throws {
         guard isRepository else { throw Failure.notRepository }
+        try await requireIdleRepository()
         let committed = try await commit()
         guard let remote = await remoteName() else { gitMessage = committed ? "Committed." : "Nothing new to commit."; return }
         let branch = try await git.run(["symbolic-ref", "--short", "HEAD"], in: folder)
-        if !committed, let upstream = await upstream(), (try? await git.run(["rev-list", "--count", "\(upstream)..HEAD"], in: folder)) == "0" {
+        if !committed, let upstream = await upstream(remote), (try? await git.run(["rev-list", "--count", "\(upstream)..HEAD"], in: folder)) == "0" {
             gitMessage = "Nothing new to commit."; return
         }
         do { try await git.run(["push", "-q", "-u", remote, branch], in: folder) }

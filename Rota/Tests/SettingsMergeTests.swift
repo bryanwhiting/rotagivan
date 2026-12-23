@@ -64,6 +64,17 @@ import Foundation
         result = try merge(base, first, second)
         check(result.configuration.settings.actionBindings!.filter { $0.trigger.keyboard?.keyLabel == "J" }.count == 1, "still valid")
         check(result.configuration.settings.normal.scrollMultiplier == 0.5 && !result.tookWholeSide, "everything else still combines")
+        // A shortcut is one value: never one Mac's key with another's modifiers.
+        func shortcut(_ change: (inout ProfileShortcut) -> Void) throws -> AppConfiguration {
+            var copy = try edited(base) { _ in }
+            change(&copy.shortcuts.normal); copy.profiles![0].shortcuts = copy.shortcuts
+            return copy
+        }
+        let otherKey = try shortcut { $0.keyCode = 11 }, otherModifiers = try shortcut { $0.modifiers = 1 << 20 }
+        for prefer in [true, false] {
+            result = try merge(base, otherKey, otherModifiers, preferLocal: prefer)
+            check(result.configuration.shortcuts.normal == (prefer ? otherKey : otherModifiers).shortcuts.normal, "\(result.configuration.shortcuts.normal)")
+        }
         // Tiles: different slots combine.
         func tile(_ index: Int, _ name: String) -> (inout StoredSettings) -> Void {
             { settings in

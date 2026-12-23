@@ -86,6 +86,47 @@ extension AppConfiguration { var speed: Double { (settings.normal.cursorSpeed * 
             let result = try await read(clone)
             check(result.speed == 60 && result.settings.normal.scrollMultiplier == 0.5, "both edits kept")
         }
+        func clone(_ name: String) async throws -> SettingsFile {
+            let folder = root.appendingPathComponent(name)
+            try await git.run(["clone", "-q", remote.path, folder.path], in: root)
+            return SettingsFile(folder: folder, device: name)
+        }
+        func bytes(_ name: String, in file: SettingsFile) throws -> String { try String(contentsOf: file.folder.appendingPathComponent(name), encoding: .utf8) }
+        // A folder joined with `git init` and `git remote add` loads the shared settings and can push.
+        for hasFile in [true, false] {
+            let joined = SettingsFile(folder: root.appendingPathComponent("joined-\(hasFile)"), device: "Joined")
+            try await joined.initializeRepository()
+            try await git.run(["remote", "add", "origin", remote.path], in: joined.folder)
+            if hasFile { _ = try await joined.write(tree(99), token: "") }
+            try await joined.pull(); try await joined.commitAndPush()
+            check(try await read(joined).speed == 60, "joining loads the remote's settings")
+            try await one.pull(); check(try await read(one).speed == 60)
+        }
+        // Unfinished git work belongs to the person: no commit, no merge, no abort.
+        let busy = try await clone("busy")
+        try Data("one".utf8).write(to: one.folder.appendingPathComponent("notes"))
+        try await git.run(["add", "notes"], in: one.folder); try await git.run(["commit", "-qm", "notes"], in: one.folder); try await git.run(["push", "-q"], in: one.folder)
+        try Data("two".utf8).write(to: busy.folder.appendingPathComponent("notes"))
+        try await git.run(["add", "notes"], in: busy.folder); try await git.run(["commit", "-qm", "notes"], in: busy.folder)
+        try await git.run(["fetch", "-q"], in: busy.folder); _ = try? await git.run(["merge", "-q", "@{u}"], in: busy.folder)
+        try Data("resolved by hand".utf8).write(to: busy.folder.appendingPathComponent("notes"))
+        do { try await busy.pull(); fatalError("merged into a merge") } catch SettingsFile.Failure.git(let reason) { check(reason.contains("unfinished"), reason) }
+        check(try bytes("notes", in: busy) == "resolved by hand")
+        let detached = try await clone("detached")
+        try await git.run(["checkout", "-q", "--detach"], in: detached.folder)
+        let head = try await git.run(["rev-parse", "HEAD"], in: detached.folder)
+        _ = try await detached.write(tree(5), token: detached.fetch(known: nil, base: nil).token)
+        do { try await detached.commitAndPush(); fatalError("committed off a branch") } catch SettingsFile.Failure.git(let reason) { check(reason.contains("not on a branch"), reason) }
+        check(try await git.run(["rev-parse", "HEAD"], in: detached.folder) == head)
+        // Settings only a newer Rota can read are never replaced by a merge.
+        let older = try await clone("older")
+        let future = try bytes("settings.yaml", in: one).replacingOccurrences(of: "cursorSpeed: 0.6\n", with: "cursorSpeed: 0.6\n        futureSetting: 1\n", options: [], range: nil)
+        check(future.contains("futureSetting"))
+        try Data(future.utf8).write(to: one.file); try await one.commitAndPush()
+        _ = try await older.write(tree(7), token: older.fetch(known: nil, base: nil).token)
+        do { try await older.commitAndPush(); fatalError("pushed over a newer Rota") } catch SettingsFile.Failure.git(let reason) { check(reason.contains("can’t be loaded"), reason) }
+        check(try await git.run(["show", "HEAD:settings.yaml"], in: remote).contains("futureSetting"))
+        check(try await read(older).speed == 7)
         // Output larger than a pipe buffer must not hang git.
         try Data(String(repeating: "x", count: 400_000).utf8).write(to: one.folder.appendingPathComponent("big"))
         try await git.run(["add", "big"], in: one.folder); try await git.run(["commit", "-qm", "big"], in: one.folder)

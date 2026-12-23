@@ -98,7 +98,7 @@ struct SyncSettingsView: View {
         .confirmationDialog("Stop cloud sync on this Mac?", isPresented: $confirmingLeave, titleVisibility: .visible) {
             Button("Switch to a settings file") { sync.choose(.local) }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("Settings stay on this Mac and are written to settings.yaml from now on. The cloud copy is left as it is.") }
+        } message: { Text("Settings are written to settings.yaml from now on. If the folder already has one, Rota loads it first. API keys are then read from ~/.env. The cloud copy is left as it is.") }
     }
 
     // MARK: Local

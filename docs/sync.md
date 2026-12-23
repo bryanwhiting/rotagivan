@@ -42,7 +42,9 @@ left alone. Symbolic links are followed, so it works in a dotfiles repository.
 If the folder is a git repository, Rota can commit and push each change and pull
 automatically. When two Macs both committed, Rota combines the settings
 themselves and commits the result; it never leaves conflict markers. iCloud
-conflict copies are combined the same way.
+conflict copies are combined the same way. A folder joined with `git remote add`
+loads the settings already in the remote. Rota leaves git alone while a merge or
+rebase is unfinished or no branch is checked out, and says so.
 
 ## Cloud sync
 

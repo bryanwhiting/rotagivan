@@ -405,14 +405,11 @@ Manager (which still needs its shortcut configured in macOS).
 
 ### Settings sync
 
-**Settings → Sync & backup** asks you to choose one home for your settings:
-**Cloud sync** (the whole configuration and your API keys, encrypted on this
-Mac with a key derived from your account password, uploaded after each edit
-and picked up by your other Macs hourly or on use; the last Mac to edit wins)
-or **Local file** (a plain `settings.yaml` in a folder you control, rewritten
-after each edit and reloaded when it changes; with git, the app commits,
-pushes and pulls for you; API keys stay in `~/.env`). Nothing syncs until you
-choose. Details in [docs/sync.md](docs/sync.md).
+**Settings → Sync & backup** keeps your settings the same on every Mac, either
+through an encrypted **Cloud sync** account or a plain YAML **Settings file** in
+a folder you choose, such as iCloud Drive or a git repository. Edits made on
+different Macs are combined. You can also load or save all settings as one file
+at any time, and undo it. Details in [docs/sync.md](docs/sync.md).
 
 ### Keep the cursor still while tapping
 

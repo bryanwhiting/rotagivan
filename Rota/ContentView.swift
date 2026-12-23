@@ -379,7 +379,7 @@ struct ContentView: View {
         case "General": general
         case "Sync & backup":
             SyncSettingsView(sync: sync)
-            ConfigurationSettingsView(store: store, hid: hid)
+            ConfigurationSettingsView(sync: sync)
         case "Devices": devices
         case "HUD": hudAndTapSettings
         case "Actions":

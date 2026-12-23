@@ -265,18 +265,18 @@ xcrun swiftc -j 4 -I "$yaml_build/Modules" -I YAML/.build/checkouts/Yams/Sources
   Rota/AppConfiguration.swift Rota/SyncStorage.swift Rota/Tests/SyncStorageTests.swift \
   -framework AppKit -framework Carbon -framework Security -o "$test_dir/SyncStorageTests"
 "$test_dir/SyncStorageTests"
-for test in CloudSyncEngineTests LocalSyncTests; do
+for test in SettingsMergeTests LocalSyncTests; do
 xcrun swiftc -j 4 -I "$yaml_build/Modules" -I YAML/.build/checkouts/Yams/Sources/CYaml/include \
   -L "$yaml_build" -lConfigurationYAML "${common[@]}" Rota/HotKeyManager.swift \
   Rota/AppConfiguration.swift Rota/SyncStorage.swift Rota/SyncCrypto.swift \
-  Rota/CloudSync.swift Rota/LocalSync.swift Rota/VoiceActions.swift Rota/ExplorerApplicationCatalog.swift \
+  Rota/SettingsMerge.swift Rota/CloudSync.swift Rota/LocalSync.swift Rota/VoiceActions.swift Rota/ExplorerApplicationCatalog.swift \
   "Rota/Tests/$test.swift" -framework AppKit -framework Carbon -framework Security -o "$test_dir/$test"
 "$test_dir/$test"
 done
 xcrun swiftc -j 4 -I "$yaml_build/Modules" -I YAML/.build/checkouts/Yams/Sources/CYaml/include \
   -L "$yaml_build" -lConfigurationYAML $ui_sources Rota/AppConfiguration.swift \
   Rota/SyncStorage.swift Rota/SettingsSync.swift Rota/SyncSettingsView.swift \
-  Rota/EncryptedSettingsCore.swift Rota/EncryptedPreferences.swift Rota/CloudSync.swift Rota/LocalSync.swift \
+  Rota/EncryptedSettingsCore.swift Rota/EncryptedPreferences.swift Rota/SettingsMerge.swift Rota/CloudSync.swift Rota/LocalSync.swift \
   Rota/Tests/SettingsSyncTests.swift \
   -framework AppKit -framework SwiftUI -framework CoreGraphics -framework IOKit -framework Carbon -framework Security \
   -o "$test_dir/SettingsSyncTests"

@@ -14,6 +14,7 @@ struct SyncSettingsView: View {
     @State private var openAIKey = ""
     @State private var keysNotice: String?
     @State private var confirmingLeave = false
+    @State private var confirmingReplace = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -45,16 +46,14 @@ struct SyncSettingsView: View {
                     }
                 } else if let account = sync.account, sync.unlocked {
                     statusLine
-                    Text("Signed in as \(account.email). Settings and API keys are encrypted with a key derived from your password; the server only ever sees ciphertext. Edits upload within a second; other Macs check hourly, on wake, and whenever you use the HUD.")
+                    Text("Signed in as \(account.email). Settings and API keys are encrypted with your password before they leave this Mac. Edits on different Macs are combined.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     HStack {
-                        if let date = sync.lastChecked ?? sync.lastSave {
-                            Text("Last checked " + date.formatted(.dateTime.hour().minute().second())).font(.caption).foregroundStyle(.secondary)
-                        }
+                        lastChecked
                         Spacer()
                         syncNowButton
                     }
-                    conflict
+                    attention
                 } else if let account = sync.account {
                     // Signed in by an older build: the password is needed once to derive the key.
                     Text("Enter the password for \(account.email) to unlock sync on this Mac.")
@@ -92,12 +91,12 @@ struct SyncSettingsView: View {
             if sync.account != nil, sync.unlocked { Button("Change password…") { changingPassword = true } }
             if sync.account != nil { Button("Sign out") { Task { await sync.signOut() } } }
             Divider()
-            Button("Use a local file instead…") { confirmingLeave = true }
+            Button("Use a settings file instead…") { confirmingLeave = true }
         }
         .disabled(sync.busy)
         .accessibilityIdentifier("sync-account-menu")
         .confirmationDialog("Stop cloud sync on this Mac?", isPresented: $confirmingLeave, titleVisibility: .visible) {
-            Button("Switch to a local file") { sync.choose(.local) }
+            Button("Switch to a settings file") { sync.choose(.local) }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Settings stay on this Mac and are written to settings.yaml from now on. The cloud copy is left as it is.") }
     }
@@ -105,56 +104,54 @@ struct SyncSettingsView: View {
     // MARK: Local
 
     private var localCard: some View {
-        RotaCard("Local file", systemImage: "folder", accessory: {
+        RotaCard("Settings file", systemImage: "doc.text", accessory: {
             RotaMenuButton("Options", systemImage: "ellipsis.circle", kind: .field) {
                 Button("Use cloud sync instead") { sync.choose(.cloud) }
+                if !sync.isGitRepository {
+                    Button("Keep history with git") { Task { await sync.initializeGit() } }
+                }
             }.accessibilityIdentifier("sync-local-menu")
         }) {
             VStack(alignment: .leading, spacing: 12) {
                 statusLine
+                Text(shortPath(sync.localFile)).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    .lineLimit(1).truncationMode(.middle)
                 HStack(spacing: RotaTokens.Space.m) {
-                    Text(shortPath(sync.localFile)).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                        .lineLimit(1).truncationMode(.middle)
+                    RotaMenuButton("Change folder", systemImage: "folder", kind: .field) {
+                        ForEach(SettingsSync.suggestedFolders(), id: \.name) { place in
+                            Button(place.name) { sync.chooseLocalFolder(place.folder) }
+                        }
+                        Button("This Mac only (~/.config/rota)") { sync.chooseLocalFolder(SettingsSync.defaultLocalFolder) }
+                        Divider()
+                        Button("Other…") { chooseFolder() }
+                    }.accessibilityIdentifier("sync-local-folder")
+                    Button("Open file") { NSWorkspace.shared.open(sync.localFile) }
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([sync.localFile]) }
                     Spacer()
-                    Button("Reveal") { NSWorkspace.shared.activateFileViewerSelecting([sync.localFile]) }
-                    Button("Change folder…") { chooseFolder() }.accessibilityIdentifier("sync-local-folder")
                     syncNowButton
                 }
-                Text("Every edit is written to settings.yaml within a second. When the file changes on disk (an editor, git pull, a synced folder), this Mac loads it. If both change at once, the newer edit wins and the other is kept in backup/.")
+                Text("A plain YAML file you can read and edit. Pick the same iCloud Drive or Dropbox folder on each Mac to keep them in sync; edits on different Macs are combined.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Divider()
-                gitSection
-                conflict
+                attention
                 errorLine
+                if sync.isGitRepository { Divider(); gitSection }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
     private var gitSection: some View {
         VStack(alignment: .leading, spacing: RotaTokens.Space.m) {
-            if sync.isGitRepository {
-                Label("Git repository" + (sync.gitRemote.map { " · remote \($0)" } ?? " · no remote"), systemImage: "arrow.triangle.branch")
-                    .font(.system(size: 12, weight: .semibold))
-                Toggle("Commit and push after each change", isOn: $sync.gitAutoCommit).toggleStyle(.rotaSwitch)
-                    .accessibilityIdentifier("sync-git-autocommit")
-                Toggle("Pull on launch, on wake and hourly", isOn: $sync.gitAutoPull).toggleStyle(.rotaSwitch)
-                    .accessibilityIdentifier("sync-git-autopull")
-                HStack {
-                    Button("Pull now") { Task { await sync.pullNow() } }.accessibilityIdentifier("sync-git-pull")
-                    Button("Commit & push now") { Task { await sync.commitAndPushNow() } }.accessibilityIdentifier("sync-git-push")
-                }
-                if sync.gitRemote == nil {
-                    Text("Add a remote to push: in Terminal, `git -C \(shortPath(sync.localFolder)) remote add origin <url>`.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                if let output = sync.gitOutput, !output.isEmpty {
-                    Text(output).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                }
-            } else {
-                HStack {
-                    Text("Not a git repository.").font(.caption).foregroundStyle(.secondary)
-                    Button("Initialize git repository") { Task { await sync.initializeGit() } }.accessibilityIdentifier("sync-git-init")
-                }
+            Label("Git repository" + (sync.gitRemote.map { " · remote \($0)" } ?? " · no remote"), systemImage: "arrow.triangle.branch")
+                .font(.system(size: 12, weight: .semibold))
+            Toggle("Commit and push after each change", isOn: $sync.gitAutoCommit).toggleStyle(.rotaSwitch)
+                .accessibilityIdentifier("sync-git-autocommit")
+            Toggle("Pull automatically", isOn: $sync.gitAutoPull).toggleStyle(.rotaSwitch)
+                .accessibilityIdentifier("sync-git-autopull")
+            if sync.gitRemote == nil {
+                Text("To reach your other Macs, add a remote in Terminal: `git -C \(shortPath(sync.localFolder)) remote add origin <url>`.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let output = sync.gitOutput, !output.isEmpty {
+                Text(output).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
         }
     }
@@ -163,7 +160,7 @@ struct SyncSettingsView: View {
         panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
         panel.directoryURL = sync.localFolder
         panel.prompt = "Use this folder"
-        panel.message = "Rota writes settings.yaml (and a backup/ folder) here."
+        panel.message = "Rota keeps settings.yaml here. If the folder already has one, Rota loads it."
         if panel.runModal() == .OK, let url = panel.url { sync.chooseLocalFolder(url) }
     }
     private func shortPath(_ url: URL) -> String {
@@ -231,7 +228,7 @@ struct SyncSettingsView: View {
     // MARK: Shared pieces
 
     private var statusLine: some View {
-        Label(sync.syncStatus, systemImage: sync.error == nil ? "checkmark.circle" : "exclamationmark.circle")
+        Label(sync.syncStatus, systemImage: sync.error == nil && sync.blocked == nil ? "checkmark.circle" : "exclamationmark.circle")
             .font(.title3.weight(.medium)).accessibilityIdentifier("sync-status")
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -241,9 +238,29 @@ struct SyncSettingsView: View {
             else { Text("Sync now") }
         }.accessibilityIdentifier("sync-now").disabled(sync.manualSyncing)
     }
-    @ViewBuilder private var conflict: some View {
-        if let notice = sync.conflictNotice {
-            Label(notice, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+    @ViewBuilder private var lastChecked: some View {
+        if let date = sync.lastChecked ?? sync.lastSave {
+            Text("Checked \(date, format: .relative(presentation: .named))").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+    /// The two things a merge can need from the person: a decision, or a glance.
+    @ViewBuilder private var attention: some View {
+        if let reason = sync.blocked {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(reason, systemImage: "exclamationmark.triangle").font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("Try again") { Task { await sync.syncNowPressed() } }
+                    Button("Replace it with this Mac’s settings") { confirmingReplace = true }
+                        .accessibilityIdentifier("sync-replace-shared")
+                }
+            }
+            .confirmationDialog("Replace the shared copy with this Mac’s settings?", isPresented: $confirmingReplace, titleVisibility: .visible) {
+                Button("Replace", role: .destructive) { Task { await sync.replaceSharedCopy() } }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("Your other Macs will load these settings.") }
+        } else if let notice = sync.notice {
+            Label(notice, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -282,13 +299,13 @@ struct SyncModeChooser: View {
 
     var body: some View {
         RotaCard("Where should your settings live?", systemImage: "arrow.triangle.2.circlepath",
-                 subtitle: "Pick one. You can switch later; nothing is copied anywhere until you choose.") {
+                 subtitle: "Pick one. You can switch at any time.") {
             HStack(alignment: .top, spacing: RotaTokens.Space.l) {
                 modeOption(.cloud, symbol: "icloud", title: "Cloud sync",
-                    detail: "Encrypted with your password before it leaves this Mac, synced to your other Macs automatically. Your API keys travel with it. The last Mac to edit wins.")
+                    detail: "Sign in on each Mac and your settings and API keys follow you, encrypted with your password.")
                     .accessibilityIdentifier("sync-choose-cloud")
-                modeOption(.local, symbol: "folder", title: "Local file",
-                    detail: "A settings.yaml in a folder you control. Commit it to git, edit it by hand, or share the folder yourself. API keys stay in ~/.env and never enter the file.")
+                modeOption(.local, symbol: "doc.text", title: "Settings file",
+                    detail: "One plain YAML file in a folder you choose, such as iCloud Drive or a git repository. No account. API keys stay out of it.")
                     .accessibilityIdentifier("sync-choose-local")
             }
         }

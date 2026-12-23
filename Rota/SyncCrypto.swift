@@ -153,5 +153,5 @@ enum SyncSecrets {
 /// anything is written anywhere; until then settings stay on this Mac.
 enum SyncMode: String, CaseIterable, Codable {
     case cloud, local
-    var title: String { self == .cloud ? "Cloud sync" : "Local file" }
+    var title: String { self == .cloud ? "Cloud sync" : "Settings file" }
 }

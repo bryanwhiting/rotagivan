@@ -39,6 +39,9 @@ enum SettingsPersistence {
                     var legacy = legacyPlaintextPreferences()
                     legacy["encrypted.migrated.v1"] = true
                     try adapter.importLegacySynchronously(legacy)
+                    // Snapshots from before encrypted storage. Never later: a settings.yaml
+                    // found after this belongs to the person and stays where it is.
+                    try migrateManagedFiles(key: key)
                     // Verify a fresh authenticated read before retiring plaintext preferences.
                     _ = try EncryptedPreferences(database: EncryptedSettingsDatabase(url: url, master: key, scope: "local-preferences"))
                     retireLegacyPlaintextPreferences()
@@ -47,8 +50,6 @@ enum SettingsPersistence {
                 for key in UserDefaults.standard.dictionaryRepresentation().keys where sensitive(key) {
                     UserDefaults.standard.removeObject(forKey: key)
                 }
-                // Local-file sync keeps a plaintext settings.yaml on purpose.
-                if adapter.string(forKey: SyncSecrets.modeKey) != SyncMode.local.rawValue { try migrateManagedFiles(key: key) }
                 defaults = adapter; encrypted = adapter
                 SyncSecrets.defaults = { adapter }
                 return

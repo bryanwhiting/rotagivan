@@ -12,80 +12,91 @@ extension AppConfiguration { var speed: Double { (settings.normal.cursorSpeed * 
         let root = fm.temporaryDirectory.appendingPathComponent("rota-local-sync-\(UUID().uuidString)")
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: root) }
-        let base = try AppConfiguration.parse(try String(contentsOfFile: "Rota/DefaultConfiguration.yaml", encoding: .utf8))
-        func variant(_ speed: Double) -> AppConfiguration { var copy = base; copy.settings.normal.cursorSpeed = speed / 100; return copy }
+        let base = try AppConfiguration.parse(String(contentsOfFile: "Rota/DefaultConfiguration.yaml", encoding: .utf8))
+        func tree(_ speed: Double, scroll: Double = 1) throws -> SettingsTree {
+            var copy = base; copy.settings.normal.cursorSpeed = speed / 100; copy.settings.normal.scrollMultiplier = scroll
+            return try PortableSettings.tree(copy)
+        }
+        func read(_ file: SettingsFile) async throws -> AppConfiguration {
+            guard case .document(let document) = try await file.fetch(known: nil, base: nil).content else { fatalError("no document") }
+            return try PortableSettings.configuration(document.tree, activeID: nil)
+        }
 
-        // Plain folder: write, no-op rewrite, external edit, conflict.
+        // Write, recognise our own write, notice somebody else's.
         let folder = root.appendingPathComponent("config")
-        let local = LocalFileSync(folder: folder)
-        check(try await !local.exists())
-        let first = try await local.write(variant(1.0))
-        check(try await local.exists())
-        let file = await local.file
-        check((try fm.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
-        check(try await local.write(variant(1.0)) == first, "identical content is not rewritten")
-        check(try await local.readIfChanged() == nil, "our own write is not a change")
-        let second = try await local.write(variant(2.0))
-        check(second != first)
-        // Something else edits the file (an editor, git pull).
-        let external = try variant(3.0).yaml()
-        try Data(external.utf8).write(to: file, options: .atomic)
-        guard let (disk, digest) = try await local.readIfChanged() else { fatalError("external edit not detected") }
-        check(disk.speed == 3.0)
-        do { _ = try await local.write(variant(2.5)); fatalError("write over an unseen disk change must fail") }
-        catch LocalFileSync.Failure.diskChanged {}
-        await local.acknowledge(digest)
-        check(try await local.readIfChanged() == nil)
-        // A forced write keeps the disk copy as a backup.
-        try Data(try variant(4.0).yaml().utf8).write(to: file, options: .atomic)
-        _ = try await local.write(variant(5.0), force: true)
-        let backups = try fm.contentsOfDirectory(at: folder.appendingPathComponent("backup"), includingPropertiesForKeys: nil)
-        let backup = try AppConfiguration.parse(String(contentsOf: backups[0], encoding: .utf8))
-        check(backups.count == 1 && backup.speed == 4.0)
-        check(try await local.readIfChanged() == nil)
-        check(await !local.isRepository)
-        do { _ = try await local.commitAndPush(message: "x"); fatalError("commit outside a repository") }
-        catch LocalFileSync.Failure.notRepository {}
+        let file = SettingsFile(folder: folder)
+        guard case .empty = try await file.fetch(known: nil, base: nil).content else { fatalError() }
+        let first = try await file.write(tree(10), token: "")
+        check((try fm.attributesOfItem(atPath: file.file.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        guard case .unchanged = try await file.fetch(known: first, base: nil).content else { fatalError("own write seen as a change") }
+        check(try await file.write(tree(10), token: first) == first, "the same settings give the same file")
+        let hand = try String(contentsOf: file.file, encoding: .utf8).replacingOccurrences(of: "cursorSpeed: 0.1\n", with: "cursorSpeed: 0.3\n")
+        try Data(hand.utf8).write(to: file.file)
+        check(try await read(file).speed == 30, "a hand edit loads")
+        do { _ = try await file.write(tree(20), token: first); fatalError("wrote over an unseen change") } catch SyncFailure.raced {}
+        // A mistake in the file is explained and never overwritten by itself.
+        try Data(hand.replacingOccurrences(of: "cursorSpeed: 0.3", with: "cursorSped: 0.3").utf8).write(to: file.file)
+        let broken = try await file.fetch(known: first, base: nil)
+        guard case .unreadable(let reason) = broken.content else { fatalError("typo accepted") }
+        check(reason.contains("cursorSped"), reason)
+        _ = try await file.write(tree(40), token: broken.token)
+        check(try String(contentsOf: folder.appendingPathComponent("settings-unreadable.yaml"), encoding: .utf8).contains("cursorSped"), "the broken file is kept")
+        // Dotfiles: a linked file is written through, not replaced.
+        let dotfiles = root.appendingPathComponent("dotfiles"); try fm.createDirectory(at: dotfiles, withIntermediateDirectories: true)
+        try fm.moveItem(at: file.file, to: dotfiles.appendingPathComponent("rota.yaml"))
+        try fm.createSymbolicLink(at: file.file, withDestinationURL: dotfiles.appendingPathComponent("rota.yaml"))
+        let linked = try await file.fetch(known: nil, base: nil)
+        _ = try await file.write(tree(50), token: linked.token)
+        check(try fm.attributesOfItem(atPath: file.file.path)[.type] as? FileAttributeType == .typeSymbolicLink)
+        check(try AppConfiguration.parse(String(contentsOf: dotfiles.appendingPathComponent("rota.yaml"), encoding: .utf8)).speed == 50)
 
-        // Git: init, commit, push to a bare remote, pull a change made elsewhere.
-        try await local.initializeRepository()
-        check(await local.isRepository)
-        check(try String(contentsOf: folder.appendingPathComponent(".gitignore"), encoding: .utf8).contains("backup/"))
-        var log = try await local.commitAndPush(message: "first")
-        check(log.hasPrefix("Committed."), log)
-        log = try await local.commitAndPush(message: "again")
-        check(log.hasPrefix("Nothing new to commit."), log)
-        check(try await local.pull() == "No remote configured.")
-        let git = GitRunner()
-        let remote = root.appendingPathComponent("remote.git")
+        // The watcher sees replacement, in-place writes and late creation.
+        let watched = root.appendingPathComponent("watched"); try fm.createDirectory(at: watched, withIntermediateDirectories: true)
+        let counter = Counter()
+        let watcher = SettingsFileWatcher(folder: watched) { counter.add() }!
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let target = watched.appendingPathComponent("settings.yaml")
+        for index in 0..<2 {
+            let before = counter.value
+            if index == 0 { try Data("a".utf8).write(to: target, options: .atomic) }
+            else { let handle = try FileHandle(forWritingTo: target); try handle.write(contentsOf: Data("bb".utf8)); try handle.close() }
+            for _ in 0..<60 where counter.value == before { try await Task.sleep(nanoseconds: 50_000_000) }
+            check(counter.value > before, "change \(index) noticed")
+        }
+        watcher.stop()
+
+        // Git: two clones that both edited are combined, not refused.
+        let git = GitRunner(), remote = root.appendingPathComponent("remote.git")
         try await git.run(["init", "-q", "--bare", remote.path], in: root)
-        try await git.run(["remote", "add", "origin", remote.path], in: folder)
-        check(await local.remoteName() == "origin")
-        _ = try await local.write(variant(6.0), force: true)
-        log = try await local.commitAndPush(message: "with remote")
-        check(log.contains("Pushed to origin"), log)
-        // Another Mac: clone, edit, push. This Mac pulls and sees the change.
-        let other = root.appendingPathComponent("other")
-        try await git.run(["clone", "-q", remote.path, other.path], in: root)
-        let otherSync = LocalFileSync(folder: other)
-        _ = try await otherSync.write(variant(7.0), force: true)
-        _ = try await otherSync.commitAndPush(message: "from the other Mac")
-        log = try await local.pull()
-        check(log == "Pulled.", log)
-        guard let (pulled, pulledDigest) = try await local.readIfChanged() else { fatalError("pulled change not detected") }
-        check(pulled.speed == 7.0)
-        await local.acknowledge(pulledDigest)
-        // Diverged histories are refused, not merged silently.
-        _ = try await local.write(variant(8.0), force: true)
-        _ = try await local.commitAndPush(message: "local 8")
-        _ = try await otherSync.write(variant(9.0), force: true)
-        try await git.run(["commit", "-q", "-am", "other 9"], in: other)
-        do { _ = try await otherSync.pull(); fatalError("non fast-forward pull must fail") }
-        catch LocalFileSync.Failure.git(let output) { check(!output.isEmpty) }
-        // A missing git binary is a clear error, not a crash.
-        let noGit = LocalFileSync(folder: folder, git: GitRunner(executable: "/nonexistent/git"))
-        do { _ = try await noGit.commitAndPush(message: "x"); fatalError("missing git accepted") }
-        catch LocalFileSync.Failure.gitUnavailable {}
-        print("Local sync passed: private YAML writes, change detection, conflict refusal with backups, git init/commit/push/pull round trip, divergence refusal, missing git.")
+        let one = SettingsFile(folder: root.appendingPathComponent("one"), device: "One")
+        try await one.initializeRepository()
+        try await git.run(["remote", "add", "origin", remote.path], in: one.folder)
+        var tokenOne = try await one.write(tree(10), token: "")
+        try await one.commitAndPush()
+        check(await one.gitMessage == "Pushed to origin.", await one.gitMessage ?? "")
+        try await git.run(["clone", "-q", remote.path, root.appendingPathComponent("two").path], in: root)
+        let twoFile = SettingsFile(folder: root.appendingPathComponent("two"), device: "Two")
+        var tokenTwo = try await twoFile.fetch(known: nil, base: nil).token
+        tokenOne = try await one.write(tree(60), token: tokenOne)
+        try await one.commitAndPush()
+        tokenTwo = try await twoFile.write(tree(10, scroll: 0.5), token: tokenTwo)
+        try await twoFile.commitAndPush()
+        for clone in [one, twoFile] {
+            try await clone.pull()
+            let result = try await read(clone)
+            check(result.speed == 60 && result.settings.normal.scrollMultiplier == 0.5, "both edits kept")
+        }
+        // Output larger than a pipe buffer must not hang git.
+        try Data(String(repeating: "x", count: 400_000).utf8).write(to: one.folder.appendingPathComponent("big"))
+        try await git.run(["add", "big"], in: one.folder); try await git.run(["commit", "-qm", "big"], in: one.folder)
+        check(try await GitRunner(timeout: 5).run(["show", "HEAD:big"], in: one.folder).count == 400_000)
+        do { try await SettingsFile(folder: one.folder, git: GitRunner(executable: "/nonexistent/git")).commitAndPush(); fatalError("missing git accepted") }
+        catch SettingsFile.Failure.gitUnavailable {}
+        print("Settings file passed: stable writes, hand edits, clear errors, broken files kept, links followed, watcher, git edits combined.")
+    }
+    final class Counter: @unchecked Sendable {
+        private let lock = NSLock(); private var count = 0
+        var value: Int { lock.withLock { count } }
+        func add() { lock.withLock { count += 1 } }
     }
 }

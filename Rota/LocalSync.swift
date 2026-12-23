@@ -1,105 +1,208 @@
+import CoreServices
 import Foundation
 
-/// Local mode: the complete configuration lives in `settings.yaml` inside a
-/// folder the user owns. The app writes it after every edit and reloads it when
-/// something else (an editor, `git pull`, another Mac via a synced folder)
-/// changes it. If the folder is a git repository the app can commit, push and
-/// pull for you. API keys never enter this file; they come from `~/.env`.
-actor LocalFileSync {
+/// The settings as one plain `settings.yaml` in a folder the person owns: iCloud
+/// Drive, Dropbox, a git repository, or just this Mac. API keys never enter the
+/// file; they come from `~/.env`.
+actor SettingsFile {
     enum Failure: Error, LocalizedError, Equatable {
-        case diskChanged, git(String), notRepository, gitUnavailable
+        case git(String), notRepository, gitUnavailable, downloading, tooLarge
         var errorDescription: String? {
             switch self {
-            case .diskChanged: return "settings.yaml changed on disk while this Mac was editing."
             case .git(let output): return output.isEmpty ? "git failed." : output
             case .notRepository: return "This folder is not a git repository."
             case .gitUnavailable: return "git is not installed. Install the Xcode command line tools (xcode-select --install)."
+            case .downloading: return "Waiting for settings.yaml to download from your cloud drive."
+            case .tooLarge: return "settings.yaml is larger than 1 MB."
             }
         }
     }
-    let files: SyncFiles
-    var folder: URL { files.directory }
-    var file: URL { files.file }
-    /// Digest of the file content this Mac last wrote or loaded.
-    private(set) var knownDigest: String?
+    static let name = "settings.yaml"
+    static let maximumBytes = 1_048_576
+    nonisolated let folder: URL
+    nonisolated var file: URL { folder.appendingPathComponent(Self.name) }
     private let git: GitRunner
+    private let device: String
+    private(set) var gitMessage: String?
+    /// iCloud conflict versions already folded in; retired once the result is saved.
+    private var combined: [NSFileVersion] = []
 
-    init(folder: URL, git: GitRunner = GitRunner()) {
-        files = SyncFiles(directory: folder)
-        self.git = git
+    init(folder: URL, git: GitRunner = GitRunner(), device: String = "this Mac") {
+        // Dotfile setups link the folder or the file; follow the link instead of replacing it.
+        self.folder = folder.resolvingSymlinksInPath()
+        self.git = git; self.device = device
     }
 
-    /// Writes when the content differs from the file. Throws `diskChanged` when
-    /// the file no longer matches what this Mac last saw, so the caller decides
-    /// which side wins; `force` writes anyway and keeps a backup of the disk copy.
-    @discardableResult
-    func write(_ configuration: AppConfiguration, force: Bool = false) async throws -> String {
-        let current = try await files.rawDigest()
-        if let current, let knownDigest, current == knownDigest {
-            let candidate = SyncFiles.digest(Data(try configuration.yaml().utf8))
-            if candidate == current { return current }
+    // MARK: Read and write
+
+    func exists() -> Bool { FileManager.default.fileExists(atPath: file.path) }
+    func read() throws -> (data: Data, modified: Date)? {
+        var url = file
+        url.removeAllCachedResourceValues()
+        if let status = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus, status != .current {
+            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+            throw Failure.downloading
         }
-        if !force, let current, current != knownDigest {
-            throw Failure.diskChanged
+        guard exists() else {
+            // Older iCloud placeholders hide the file behind another name.
+            if FileManager.default.fileExists(atPath: folder.appendingPathComponent("." + Self.name + ".icloud").path) {
+                try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+                throw Failure.downloading
+            }
+            return nil
         }
-        let digest = try await files.save(configuration, expectedDigest: force ? nil : knownDigest, force: force || knownDigest == nil)
-        knownDigest = digest
+        return try coordinated(url, writing: false) { url in
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.resolvingSymlinksInPath().path)
+            guard (attributes[.size] as? NSNumber)?.intValue ?? 0 <= Self.maximumBytes else { throw Failure.tooLarge }
+            return (try Data(contentsOf: url), attributes[.modificationDate] as? Date ?? Date())
+        }
+    }
+    static func document(_ data: Data, modified: Date, by name: String = "settings.yaml") throws -> SyncDocument {
+        let configuration = try AppConfiguration.parse(String(decoding: data, as: UTF8.self))
+        return SyncDocument(editedAt: modified.timeIntervalSince1970, editedBy: name, tree: try PortableSettings.tree(configuration))
+    }
+
+    /// Reads the file and folds in every other copy a sync service left behind.
+    func fetch(known: String?, base: SettingsTree?) throws -> SyncRemote {
+        guard let (data, modified) = try read() else { return SyncRemote(token: "", content: .empty) }
+        let token = SyncFiles.digest(data)
+        let copies = NSFileVersion.unresolvedConflictVersionsOfItem(at: file) ?? []
+        combined = []
+        if token == known, copies.isEmpty { return SyncRemote(token: token, content: .unchanged) }
+        do {
+            var document = try Self.document(data, modified: modified)
+            let original = document.tree
+            for copy in copies {
+                guard let data = try? Data(contentsOf: copy.url),
+                      let other = try? Self.document(data, modified: copy.modificationDate ?? .distantPast) else { continue }
+                document = try Self.combine(document, other, base: base)
+                combined.append(copy)
+            }
+            return SyncRemote(token: token, content: .document(document), needsWrite: document.tree != original || !combined.isEmpty)
+        } catch {
+            return SyncRemote(token: token, content: .unreadable("settings.yaml can’t be loaded: \(error.localizedDescription) Fix the file, or replace it with this Mac’s settings."))
+        }
+    }
+    static func combine(_ mine: SyncDocument, _ theirs: SyncDocument, base: SettingsTree?) throws -> SyncDocument {
+        let merged = try SettingsMerge.resolve(base: base ?? .object([:]), local: mine.tree, remote: theirs.tree,
+                                               preferLocal: mine.editedAt >= theirs.editedAt, activeID: nil)
+        return SyncDocument(editedAt: max(mine.editedAt, theirs.editedAt), editedBy: theirs.editedAt > mine.editedAt ? theirs.editedBy : mine.editedBy, tree: merged.tree)
+    }
+
+    /// Replaces the version `token` names; "" means there was no file.
+    func write(_ tree: SettingsTree, token: String) throws -> String {
+        let current = try read().map { SyncFiles.digest($0.data) } ?? ""
+        guard current == token else { throw SyncFailure.raced }
+        let data = Data(try PortableSettings.configuration(tree, activeID: nil).yaml().utf8)
+        guard data.count <= Self.maximumBytes else { throw Failure.tooLarge }
+        let digest = SyncFiles.digest(data)
+        if digest != current {
+            // Replacing a file Rota could not read: keep it next to the new one.
+            if let old = try read()?.data, (try? AppConfiguration.parse(String(decoding: old, as: UTF8.self))) == nil {
+                try old.write(to: folder.appendingPathComponent("settings-unreadable.yaml"), options: .atomic)
+            }
+            if !FileManager.default.fileExists(atPath: folder.path) {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            }
+            try coordinated(file, writing: true) { url in
+                let target = url.resolvingSymlinksInPath()
+                try data.write(to: target, options: .atomic)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+            }
+        }
+        for copy in combined { copy.isResolved = true; try? copy.remove() }
+        combined = []
         return digest
     }
-    /// The configuration on disk when it differs from what this Mac last saw.
-    func readIfChanged() async throws -> (AppConfiguration, String)? {
-        guard let (configuration, digest) = try await files.read(), digest != knownDigest else { return nil }
-        return (configuration, digest)
+    /// Takes turns with iCloud and other sync services, but only in their folders.
+    private func coordinated<T>(_ url: URL, writing: Bool, _ body: (URL) throws -> T) throws -> T {
+        guard url.path.contains("/Library/Mobile Documents/") || url.path.contains("/Library/CloudStorage/") else { return try body(url) }
+        var result: Swift.Result<T, Error>?, failure: NSError?
+        let coordinator = NSFileCoordinator()
+        if writing { coordinator.coordinate(writingItemAt: url, options: .forReplacing, error: &failure) { url in result = Swift.Result { try body(url) } } }
+        else { coordinator.coordinate(readingItemAt: url, options: [], error: &failure) { url in result = Swift.Result { try body(url) } } }
+        if let failure { throw failure }
+        guard let result else { throw SyncFailure.cancelled }
+        return try result.get()
     }
-    func acknowledge(_ digest: String) { knownDigest = digest }
-    func exists() async throws -> Bool { try await files.rawDigest() != nil }
-    func modificationDate() async throws -> Date? { try await files.modificationDate() }
-    func backup(_ configuration: AppConfiguration) async throws { try await files.backup(configuration) }
 
     // MARK: git
 
-    var isRepository: Bool {
-        var isDirectory: ObjCBool = false
-        return FileManager.default.fileExists(atPath: folder.appendingPathComponent(".git").path, isDirectory: &isDirectory)
-    }
+    var isRepository: Bool { FileManager.default.fileExists(atPath: folder.appendingPathComponent(".git").path) }
     func remoteName() async -> String? {
         guard isRepository, let output = try? await git.run(["remote"], in: folder) else { return nil }
         let remotes = output.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.isEmpty }
         return remotes.contains("origin") ? "origin" : remotes.first
     }
     func initializeRepository() async throws {
+        if !FileManager.default.fileExists(atPath: folder.path) {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
         try await git.run(["init", "-q"], in: folder)
         let ignore = folder.appendingPathComponent(".gitignore")
         if !FileManager.default.fileExists(atPath: ignore.path) {
-            try Data("backup/\n*.encrypted\n".utf8).write(to: ignore, options: .atomic)
+            try Data("backup/\n*.encrypted\n.DS_Store\n".utf8).write(to: ignore, options: .atomic)
         }
     }
-    /// Stages settings.yaml, commits when it changed, pushes when a remote exists.
-    @discardableResult
-    func commitAndPush(message: String) async throws -> String {
+    private func commit() async throws -> Bool {
+        let paths = [Self.name] + (FileManager.default.fileExists(atPath: folder.appendingPathComponent(".gitignore").path) ? [".gitignore"] : [])
+        guard exists() else { return false }
+        try await git.run(["add", "--"] + paths, in: folder)
+        guard try await !git.run(["status", "--porcelain", "--"] + paths, in: folder).isEmpty else { return false }
+        try await git.run(["commit", "-q", "-m", "Rota settings from \(device)", "--"] + paths, in: folder)
+        return true
+    }
+    private func upstream() async -> String? {
+        try? await git.run(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], in: folder)
+    }
+    /// Brings in commits from other Macs. Two histories that both changed the
+    /// settings are combined setting by setting, not line by line.
+    func pull() async throws {
         guard isRepository else { throw Failure.notRepository }
-        var log = ""
-        try await git.run(["add", "--", file.lastPathComponent, ".gitignore"], in: folder)
-        let status = try await git.run(["status", "--porcelain", "--", file.lastPathComponent, ".gitignore"], in: folder)
-        if !status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            try await git.run(["commit", "-q", "-m", message, "--", file.lastPathComponent, ".gitignore"], in: folder)
-            log += "Committed. "
-        } else { log += "Nothing new to commit. " }
-        if let remote = await remoteName() {
-            let branch = (try? await git.run(["rev-parse", "--abbrev-ref", "HEAD"], in: folder))?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? "HEAD"
+        guard await remoteName() != nil else { gitMessage = "No remote configured."; return }
+        try await git.run(["fetch", "-q"], in: folder)
+        guard let upstream = await upstream() else { gitMessage = "Nothing to pull yet."; return }
+        let counts = try await git.run(["rev-list", "--left-right", "--count", "HEAD...\(upstream)"], in: folder).split(whereSeparator: \.isWhitespace).compactMap { Int($0) }
+        guard counts.count == 2, counts[1] > 0 else { gitMessage = "Up to date with \(upstream)."; return }
+        _ = try await commit() // An uncommitted edit would stop git from merging.
+        let ahead = try await git.run(["rev-list", "--count", "\(upstream)..HEAD"], in: folder)
+        if ahead == "0" {
+            try await git.run(["merge", "-q", "--ff-only", upstream], in: folder)
+        } else {
+            func version(_ commit: String) async -> SyncDocument? {
+                guard let text = try? await git.run(["show", "\(commit):./\(Self.name)"], in: folder) else { return nil }
+                let stamp = (try? await git.run(["log", "-1", "--format=%ct", commit, "--", Self.name], in: folder)).flatMap(Double.init) ?? 0
+                return try? Self.document(Data(text.utf8), modified: Date(timeIntervalSince1970: stamp))
+            }
+            let ancestor = try await git.run(["merge-base", "HEAD", upstream], in: folder)
+            let mine = await version("HEAD"), theirs = await version(upstream), base = await version(ancestor)
+            let combined: SyncDocument?
+            if let mine, let theirs { combined = try Self.combine(mine, theirs, base: base?.tree) } else { combined = mine ?? theirs }
+            do { try await git.run(["merge", "-q", "--no-edit", "-X", "ours", upstream], in: folder) }
+            catch {
+                _ = try? await git.run(["merge", "--abort"], in: folder)
+                throw Failure.git("Other files in this repository conflict. Resolve them with git, then sync again. " + error.localizedDescription)
+            }
+            if let combined, let current = try read() { _ = try write(combined.tree, token: SyncFiles.digest(current.data)); _ = try await commit() }
+        }
+        gitMessage = "Pulled from \(upstream)."
+    }
+    /// Commits settings.yaml when it changed and pushes when there is a remote,
+    /// combining with another Mac's push that got there first.
+    func commitAndPush() async throws {
+        guard isRepository else { throw Failure.notRepository }
+        let committed = try await commit()
+        guard let remote = await remoteName() else { gitMessage = committed ? "Committed." : "Nothing new to commit."; return }
+        let branch = try await git.run(["symbolic-ref", "--short", "HEAD"], in: folder)
+        if !committed, let upstream = await upstream(), (try? await git.run(["rev-list", "--count", "\(upstream)..HEAD"], in: folder)) == "0" {
+            gitMessage = "Nothing new to commit."; return
+        }
+        do { try await git.run(["push", "-q", "-u", remote, branch], in: folder) }
+        catch {
+            try await pull()
             try await git.run(["push", "-q", "-u", remote, branch], in: folder)
-            log += "Pushed to \(remote)."
         }
-        return log.trimmingCharacters(in: .whitespaces)
-    }
-    /// Fast-forward only: a diverged history is reported, never merged silently.
-    @discardableResult
-    func pull() async throws -> String {
-        guard isRepository else { throw Failure.notRepository }
-        guard await remoteName() != nil else { return "No remote configured." }
-        let output = try await git.run(["pull", "-q", "--ff-only"], in: folder)
-        return output.isEmpty ? "Pulled." : output
+        gitMessage = "Pushed to \(remote)."
     }
 }
 
@@ -110,7 +213,7 @@ struct GitRunner: Sendable {
     var timeout: TimeInterval = 30
     @discardableResult
     func run(_ arguments: [String], in directory: URL) async throws -> String {
-        guard FileManager.default.isExecutableFile(atPath: executable) else { throw LocalFileSync.Failure.gitUnavailable }
+        guard FileManager.default.isExecutableFile(atPath: executable) else { throw SettingsFile.Failure.gitUnavailable }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = ["-C", directory.path] + arguments
@@ -123,39 +226,53 @@ struct GitRunner: Sendable {
         process.standardOutput = output; process.standardError = errors
         process.standardInput = FileHandle.nullDevice
         try process.run()
+        // Drain both pipes while git runs: a settings file is larger than a pipe
+        // buffer, and git would wait forever for somebody to read the rest.
+        async let outData = Self.drain(output), errData = Self.drain(errors)
         let deadline = Date().addingTimeInterval(timeout)
         while process.isRunning, Date() < deadline { try? await Task.sleep(nanoseconds: 50_000_000) }
-        if process.isRunning { process.terminate(); throw LocalFileSync.Failure.git("git \(arguments.first ?? "") timed out after \(Int(timeout)) s.") }
-        let out = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        let err = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        if process.isRunning { process.terminate(); _ = await (outData, errData); throw SettingsFile.Failure.git("git \(arguments.first ?? "") timed out after \(Int(timeout)) s.") }
+        let (outBytes, errBytes) = await (outData, errData)
+        process.waitUntilExit()
+        let out = String(decoding: outBytes, as: UTF8.self), err = String(decoding: errBytes, as: UTF8.self)
         guard process.terminationStatus == 0 else {
-            throw LocalFileSync.Failure.git((err + out).trimmingCharacters(in: .whitespacesAndNewlines))
+            throw SettingsFile.Failure.git((err + out).trimmingCharacters(in: .whitespacesAndNewlines))
         }
         return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    private static func drain(_ pipe: Pipe) async -> Data {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async { continuation.resume(returning: pipe.fileHandleForReading.readDataToEndOfFile()) }
+        }
+    }
 }
 
-/// Wakes the coordinator when the settings file is replaced by anything else.
+/// Reports changes to one file, however it is changed: replaced by an editor,
+/// written in place, or created later by a sync service.
 final class SettingsFileWatcher {
-    private var source: DispatchSourceFileSystemObject?
-    private var descriptor: Int32 = -1
-    private let queue = DispatchQueue(label: "local.rota.settings-file-watch", qos: .utility)
-    private var pending: DispatchWorkItem?
-    init?(folder: URL, onChange: @escaping @Sendable () -> Void) {
-        descriptor = open(folder.path, O_EVTONLY)
-        guard descriptor >= 0 else { return nil }
-        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: [.write, .rename, .delete], queue: queue)
-        source.setEventHandler { [weak self] in
-            guard let self else { return }
-            pending?.cancel()
-            let work = DispatchWorkItem(block: onChange)
-            pending = work
-            queue.asyncAfter(deadline: .now() + 0.5, execute: work)
+    private var stream: FSEventStreamRef?
+    private let name: String
+    private let onChange: @Sendable () -> Void
+    init?(folder: URL, name: String = SettingsFile.name, onChange: @escaping @Sendable () -> Void) {
+        self.name = name; self.onChange = onChange
+        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
+        let callback: FSEventStreamCallback = { _, info, count, paths, _, _ in
+            guard let info else { return }
+            let watcher = Unmanaged<SettingsFileWatcher>.fromOpaque(info).takeUnretainedValue()
+            let paths = unsafeBitCast(paths, to: NSArray.self) as? [String] ?? []
+            if paths.contains(where: { ($0 as NSString).lastPathComponent == watcher.name }) { watcher.onChange() }
         }
-        source.setCancelHandler { [descriptor] in close(descriptor) }
-        source.resume()
-        self.source = source
+        guard let stream = FSEventStreamCreate(nil, callback, &context, [folder.resolvingSymlinksInPath().path] as CFArray,
+            FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.3,
+            FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagWatchRoot)) else { return nil }
+        FSEventStreamSetDispatchQueue(stream, .main)
+        FSEventStreamStart(stream)
+        self.stream = stream
     }
-    func stop() { source?.cancel(); source = nil }
+    func stop() {
+        guard let stream else { return }
+        FSEventStreamStop(stream); FSEventStreamInvalidate(stream); FSEventStreamRelease(stream)
+        self.stream = nil
+    }
     deinit { stop() }
 }

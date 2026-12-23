@@ -73,6 +73,7 @@ sources=(
   "$script_dir/EncryptedSettingsCore.swift"
   "$script_dir/EncryptedPreferences.swift"
   "$script_dir/SettingsPersistence.swift"
+  "$script_dir/SettingsMerge.swift"
   "$script_dir/CloudSync.swift"
   "$script_dir/LocalSync.swift"
   "$script_dir/SettingsSync.swift"

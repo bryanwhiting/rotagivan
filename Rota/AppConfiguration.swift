@@ -46,23 +46,53 @@ struct AppConfiguration: Codable {
         // the per-string length check as "config is too long."
         guard case .object = raw else { throw ConfigurationError("This isn’t a Rota configuration.") }
         try raw.validate()
-        let result = try ConfigurationYAML.decode(Self.self, from: yaml)
+        let result = try ConfigurationYAML.decode(File.self, from: yaml).configuration()
         try result.validate()
         return result
     }
 
+    /// The settings file lists each profile once. Older files also repeat the
+    /// active profile at the top level, and that copy is the one Rota loads.
+    private struct File: Codable {
+        var formatVersion: Int
+        var settings: StoredSettings?
+        var shortcuts: ShortcutConfiguration?
+        var profiles: [ConfigurationProfile]?
+        var activeConfigurationID: String?
+
+        func configuration() throws -> AppConfiguration {
+            var profiles = profiles
+            let active = profiles?.firstIndex { $0.id == activeConfigurationID } ?? (activeConfigurationID == nil && profiles?.isEmpty == false ? 0 : nil)
+            guard let settings = settings ?? active.flatMap({ profiles?[$0].settings }),
+                  let shortcuts = shortcuts ?? active.flatMap({ profiles?[$0].shortcuts }) else {
+                throw ConfigurationError("This settings file needs at least one profile, and activeConfigurationID must name one of them.")
+            }
+            var result = AppConfiguration(settings: settings, shortcuts: shortcuts)
+            result.formatVersion = formatVersion
+            if let active { profiles?[active].settings = settings; profiles?[active].shortcuts = shortcuts }
+            result.profiles = profiles
+            result.activeConfigurationID = activeConfigurationID ?? active.flatMap { profiles?[$0].id }
+            return result
+        }
+    }
+
     func yaml() throws -> String {
         try validate()
-        let body = try ConfigurationYAML.encode(self)
+        let whole = profiles == nil
+        let file = File(formatVersion: formatVersion, settings: whole ? settings : nil,
+            shortcuts: whole ? shortcuts : nil, profiles: profiles, activeConfigurationID: activeConfigurationID)
+        // The same settings always give the same text, so git and sync services
+        // see only real changes.
+        let body = try ConfigurationYAML.encode(JSONDecoder().decode(ConfigurationValue.self, from: JSONEncoder().encode(file)).sorted())
         // Refuse to publish a partial snapshot if a newly added setting is not
         // represented by the YAML codec. This covers nested HUD-layer actions,
         // every top-level profile, and shortcuts before local or cloud sync.
-        let roundTrip = try ConfigurationYAML.decode(Self.self, from: body)
+        let roundTrip = try ConfigurationYAML.decode(File.self, from: body).configuration()
         try roundTrip.validate()
         guard try roundTrip.syncFingerprint() == syncFingerprint() else {
             throw ConfigurationError("Configuration export omitted one or more settings.")
         }
-        return "# Rota complete configuration\n# Engine units, not slider percentages. Permissions and signing are excluded.\n" + body
+        return "# Rota settings. Edit this file and Rota loads it; Rota rewrites it when you\n# change something in the app, so comments are not kept. API keys are never here.\n" + body
     }
 
     static func factory(bundle: Bundle = .main) throws -> Self {
@@ -201,6 +231,21 @@ private indirect enum ConfigurationValue: Codable {
         else if let bool = try? box.decode(Bool.self) { self = .bool(bool) }
         else if let number = try? box.decode(Double.self) { self = .number(number) }
         else { self = .string(try box.decode(String.self)) }
+    }
+
+    /// Swift encodes dictionaries keyed by layer number, and sets, in random order.
+    func sorted(key: String = "") -> Self {
+        func number(_ value: Self) -> Double { if case .number(let number) = value { return number }; return 0 }
+        switch self {
+        case .object(let values): return .object(values.reduce(into: [:]) { $0[$1.key] = $1.value.sorted(key: $1.key) })
+        case .array(let values) where ["profileNames", "profileGestures", "appleLayerGestures", "sliderBaselines", "additional", "profileActions"].contains(key) && values.count % 2 == 0:
+            let pairs = stride(from: 0, to: values.count, by: 2).map { (values[$0], values[$0 + 1].sorted()) }
+            return .array(pairs.sorted { number($0.0) < number($1.0) }.flatMap { [$0.0, $0.1] })
+        case .array(let values) where ["customTapProfiles", "removedLayerIDs"].contains(key):
+            return .array(values.sorted { number($0) < number($1) })
+        case .array(let values): return .array(values.map { $0.sorted() })
+        default: return self
+        }
     }
 
     func encode(to encoder: Encoder) throws {

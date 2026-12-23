@@ -502,8 +502,6 @@ import SwiftUI
         controller.dismiss()
         print("Direct Window Manager passed: independent of Explorer mode/favorites, trigger drain, center close, tiling dispatch and mode reset.")
         let chord = RecordedShortcut(keyCode: 64, modifiers: (1 << 19) | (1 << 20), keyLabel: "F17")
-        try render(ExplorerShortcutEditor(direction: .up, name: "Voice input", shortcut: chord, onSave: { _ in }, onCancel: {}),
-            size: CGSize(width: 440, height: 245), path: CommandLine.arguments[1] + "/shortcut-editor.png")
         store.settings.appExplorer = AppExplorerSettings(favorites: [
             AppExplorerFavorite(direction: .left, name: "Tools", children: [
                 AppExplorerFavorite(direction: .up, name: "Voice input", shortcut: chord)

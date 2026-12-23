@@ -287,6 +287,45 @@ private struct WorkspaceViewportProbe: ViewModifier {
         expected.holdLayers![0] = expectedLayer
         precondition(nestedAfter == expected, "Nested routed drop must preserve every unrelated layer and root path")
         press("hud-layer-button-main")
+        // Every adjacent HUD is drawn whole and clickable inside the smallest canvas.
+        panel.setContentSize(NSSize(width: 1100, height: 680)); settle()
+        let canvas = panel.convertToScreen(host.convert(viewportGeometry.rect!, to: nil))
+        for layer in store.settings.appExplorer!.holdLayers!.prefix(8) {
+            precondition(canvas.insetBy(dx: -1, dy: -1).contains(frame(find("hud-preview-layer-" + layer.id.uuidString))),
+                "Neighbouring HUDs must not be cropped or hidden by the canvas edge")
+        }
+        let neighbor = frame(find("hud-preview-layer-" + layers[7].id.uuidString))
+        send(.leftMouseDown, screen: NSPoint(x: neighbor.midX, y: neighbor.midY))
+        send(.leftMouseUp, screen: NSPoint(x: neighbor.midX, y: neighbor.midY)); settle()
+        _ = tile(.left, name: "Layer 7 Left")
+        press("hud-layer-button-main")
+        panel.setContentSize(NSSize(width: 1220, height: 740)); settle()
+        // Click an empty tile, pick an action, done; then undo and redo it.
+        let beforePick = store.settings.appExplorer!
+        precondition(tile(.topRight, name: "Empty slot").accessibilityPerformPress?() == true); settle()
+        guard let picker = panel.attachedSheet?.contentView else {
+            preconditionFailure("Clicking an empty tile must open the action picker directly")
+        }
+        precondition(store.settings.appExplorer == beforePick, "Opening the picker must not change the tile")
+        press("action-picker-confirm", in: picker); settle()
+        precondition(panel.attachedSheet == nil, "Choosing an action closes the picker")
+        let afterPick = store.settings.appExplorer!
+        precondition(afterPick.favorites.contains { $0.direction == .topRight } && afterPick.favorites.count == beforePick.favorites.count + 1)
+        try capture("hud-tile-assigned")
+        press("hud-undo")
+        precondition(store.settings.appExplorer == beforePick, "Undo must restore the HUDs exactly")
+        press("hud-redo")
+        precondition(store.settings.appExplorer == afterPick, "Redo must reapply the edit")
+        press("hud-undo")
+        // A change made elsewhere (sync, MCP) is never overwritten by Undo.
+        var external = store.settings.appExplorer!; external.favorites.removeAll { $0.direction == .down }
+        store.settings.appExplorer = external; settle()
+        HUDEditHistory.shared.undo(store); HUDEditHistory.shared.redo(store)
+        precondition(store.settings.appExplorer == external, "Undo must not replace an outside change")
+        store.settings.appExplorer = beforePick; settle()
+        press("hud-swipes")
+        for id in ["hud-invert-picker", "hud-swipe-direction", "hud-animate-feedback", "hud-center-cursor"] { _ = find(id) }
+        press("hud-layer-button-main")
         let beforeDefaultTaps = store.settings.appExplorer
         press("hud-default-taps")
         _ = find("default-tap-settings")
@@ -355,6 +394,6 @@ private struct WorkspaceViewportProbe: ViewModifier {
                 if size.width == 860 { try capture("hud-other-page-" + section.replacingOccurrences(of: " ", with: "-"), root: ordinaryHost) }
             }
         }
-        print("HUD workspace passed actual ContentView viewport centering, all mapped/legacy layers, inert browsing, selected/nested drag persistence, docked tile inspector, nested HUD list, and inline default taps.")
+        print("HUD workspace passed actual ContentView viewport centering, all mapped/legacy layers, inert browsing, selected/nested drag persistence, docked tile inspector, one-click tile assignment with undo, uncropped neighbours, nested HUD list, and inline default taps.")
     }
 }

@@ -31,6 +31,16 @@ final class ApplicationIndexObservation: ApplicationIndexChangeObserving, @unche
             ancestor = (ancestor as NSString).deletingLastPathComponent
         }
     }
+    /// Keep lexical roots/parents as well as physical targets. A user's
+    /// Applications symlink can be retargeted without touching old target.
+    private static func watchedRoots(_ roots: [String]) -> [String] {
+        let physicalParents = roots.map { path in
+            let parent = physicalPath((path as NSString).deletingLastPathComponent)
+            let name = (path as NSString).lastPathComponent
+            return parent == "/" ? "/" + name : parent + "/" + name
+        }
+        return Array(Set(roots + physicalParents + roots.map(physicalPath)))
+    }
     private final class Context {
         let roots: [String]
         let changed: @Sendable () -> Void
@@ -76,14 +86,7 @@ final class ApplicationIndexObservation: ApplicationIndexChangeObserving, @unche
         let token = generation
         queue.async { [self] in
             state.tearDown()
-            // Keep lexical roots/parents as well as physical targets. A user's
-            // Applications symlink can be retargeted without touching old target.
-            let physicalParents = self.roots.map { path in
-                let parent = Self.physicalPath((path as NSString).deletingLastPathComponent)
-                let name = (path as NSString).lastPathComponent
-                return parent == "/" ? "/" + name : parent + "/" + name
-            }
-            let roots = Array(Set(self.roots + physicalParents + self.roots.map(Self.physicalPath)))
+            let roots = Self.watchedRoots(self.roots)
             let box = Context(roots: roots, changed: onChange, reconfigure: { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self, self.generation == token else { return }
@@ -142,6 +145,9 @@ final class ApplicationIndexObservation: ApplicationIndexChangeObserving, @unche
                 // Close the startup race between the first cache scan and
                 // asynchronous stream registration without main-thread waiting.
                 onChange()
+                // A root retargeted before the stream began sent no event, and
+                // the stream would keep watching the old target.
+                if Set(Self.watchedRoots(self.roots)) != Set(roots) { box.reconfigure() }
             }
         }
     }

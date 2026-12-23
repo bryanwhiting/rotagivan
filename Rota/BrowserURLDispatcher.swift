@@ -36,8 +36,9 @@ enum ChromeLocalHistory {
             let history = profile.appendingPathComponent("History")
             guard FileManager.default.fileExists(atPath: history.path) else { continue }
             // Prefer the live read-only connection (which includes WAL data).
-            // Chrome can hold an exclusive lock; immutable reads the on-disk
-            // checkpoint without waiting or copying private history files.
+            // A running Chrome holds an exclusive lock for its whole life, so
+            // never wait for it: immutable reads the on-disk checkpoint
+            // without copying private history files.
             let uri = history.absoluteString
             if let rows = read(uri: uri + "?mode=ro", urls: urls)
                 ?? read(uri: uri + "?immutable=1", urls: urls) {
@@ -71,7 +72,6 @@ enum ChromeLocalHistory {
         guard sqlite3_open_v2(uri, &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK,
               let database else { if database != nil { sqlite3_close(database) }; return nil }
         defer { sqlite3_close(database) }
-        sqlite3_busy_timeout(database, 100)
         var result: [String: Int64] = [:]
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         for start in stride(from: 0, to: urls.count, by: 200) {
@@ -166,6 +166,10 @@ enum ChromeLocalHistory {
     }
 
     func stamp(app identifier: String) -> UInt64? { appVisits[identifier] }
+    /// Whether this is the app activated last, which is the one in front.
+    func isCurrent(app identifier: String) -> Bool {
+        appVisits[identifier].map { stamp in !appVisits.values.contains { $0 > stamp } } ?? false
+    }
     func stamp(tab: ChromeRecentTab) -> UInt64? { visits[key(tab)] }
     func stamp(slack channel: String) -> UInt64? { slackVisits[channel] }
 

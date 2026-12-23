@@ -32,6 +32,9 @@ and `--only-macro` times a three-chord macro without posting keys.
 | Settings window: Calibration tab (opened on demand) | 188 ms | 59 ms | The scope bar and calibration control show at once; the recognition cards lay out one frame later. |
 | Voice/action registry build (`VoiceActionRegistry.make`, 600 apps) — every HUD open, MCP call and usage-tracker refresh | 60 ms | 0.6 ms | Base and finished lists cached per settings/applications/scope; record ids computed once instead of hashing JSON on every access. |
 | MCP tool call round trip (`get_settings_summary`) | 62 ms | 0.7 ms | Same cache; the socket itself costs under 0.1 ms. `list_actions` 82 → 4 ms. |
+| Launcher first keystroke (Rust engine, 600 apps + 3,000 history rows) | 23 ms | 1.8 ms | Rows no longer build a file URL each, and folded text is kept between index rebuilds; app and history scans fold it in the background first (about 11 ms if they have not). |
+| Application rescan (121 apps, background) | 156 ms | 4.5 ms | Each bundle's metadata is reused until its Info.plist, Resources or folder changes. |
+| Chrome tabs snapshot: profile history (4 synthetic profiles, 40,000 pages each, locked as Chrome locks them) | 484 ms | 1.2 ms | The live read waited 100 ms per profile for a lock Chrome never releases; it now falls through at once. |
 | Launcher catalog per keystroke | rebuilt 966 rows + compared | reused | Catalog array rebuilt only when a snapshot arrives. |
 | Sync after an edit | 5.4 ms on main | ~0 on main | Field encoding runs on a background task; only the snapshot copy stays on the main actor. |
 | Timer alert glow (breathing, every screen) | 5.4% of a core | 0.2% | Blurred ring rasterized once on the GPU; the breathing is a Core Animation layer animation run by the render server, so the app does no per-frame work. |
@@ -59,8 +62,6 @@ Also found and fixed: 25,174 leftover `UserDefaults` suite files from test runs 
 - HUD workspace cost still scales ~9 ms per layer for the full-detail satellite
   faces. Rendering faces to cached images would remove it at the cost of
   stale previews while editing.
-- The Chrome tabs snapshot behind the tab HUD costs 45 ms of AppleScript plus
-  ~370 ms of profile-history SQLite reads (`--only-chrome` shows the split).
-  The HUD shows the previous snapshot at once, so this is not on the
-  tab-switch path; enriching profiles after the tab list arrives would shorten
-  the refresh.
+- The Chrome tabs snapshot is one step: about 45 ms of AppleScript, then the
+  profile-history reads above. Showing tabs first and enriching them later
+  would save a few milliseconds and reorder tiles under a moving finger.

@@ -90,8 +90,62 @@ import Foundation
         print("Picker inversion passed capacities 2–16, all sectors, lift selection, and physical deep-fan continuity.")
     }
 
+    /// Edges, flicks, turning around and pulling back.
+    static func testSwipeFeel() {
+        let start = Date(timeIntervalSince1970: 2_000)
+        func at(_ x: Double, _ y: Double) -> TrackpadReport {
+            TrackpadReport(contacts: [FingerContact(id: 0, x: x, y: y, touching: true, confident: true)], buttonDown: false, scanTime: 0)
+        }
+        let lift = TrackpadReport(contacts: [], buttonDown: false, scanTime: 0)
+        func polar(_ degrees: Double, _ distance: Double) -> TrackpadReport {
+            at(1_000 + cos(degrees * .pi / 180) * distance, 1_000 + sin(degrees * .pi / 180) * distance)
+        }
+        for count in 2...16 {
+            let slots = ExplorerSlot.slots(count), half = 180 / Double(count)
+            let hold = AppExplorerSelection.edgeHold(halfAngle: half)
+            for (index, slot) in slots.enumerated() {
+                let next = slots[(index + 1) % count]
+                var edge = AppExplorerSelection(waitingForLift: false, slotCount: count)
+                _ = edge.process(at(1_000, 1_000), at: start)
+                guard case .highlight(let landed?) = edge.process(polar(slot.angle + half, 100), at: start.addingTimeInterval(0.1)) else {
+                    preconditionFailure("A swipe along a sector edge must still light a tile")
+                }
+                precondition(landed == slot || landed == next)
+                precondition(edge.process(lift, at: start.addingTimeInterval(0.2)) == .select(landed), "An edge swipe launches what it lit")
+
+                var ride = AppExplorerSelection(waitingForLift: false, slotCount: count)
+                _ = ride.process(at(1_000, 1_000), at: start)
+                precondition(ride.process(polar(slot.angle, 100), at: start.addingTimeInterval(0.1)) == .highlight(slot))
+                for step in 0..<20 {
+                    let wobble = step.isMultiple(of: 2) ? hold * 0.9 : -hold * 0.9
+                    precondition(ride.process(polar(slot.angle + half + wobble, 100), at: start.addingTimeInterval(0.2)) == .waiting,
+                        "Jitter across an edge must not flicker")
+                }
+                precondition(ride.process(polar(slot.angle + half + hold + 0.5, 100), at: start.addingTimeInterval(0.3)) == .highlight(next),
+                    "Crossing an edge moves straight to the next tile")
+            }
+        }
+        func stroke(_ points: [(Double, Double)]) -> [AppExplorerSelection.Result] {
+            var input = AppExplorerSelection(waitingForLift: false)
+            var results = [input.process(at(1_000, 1_000), at: start)]
+            for (distance, time) in points { results.append(input.process(at(1_000 + distance, 1_000), at: start.addingTimeInterval(time))) }
+            return results + [input.process(lift, at: start.addingTimeInterval((points.last?.1 ?? 0) + 0.008))]
+        }
+        precondition(stroke([(20, 0.008), (45, 0.016)]) == [.waiting, .waiting, .highlight(.right), .select(.right)], "A short, fast flick launches")
+        precondition(stroke([(20, 0.1), (45, 0.2)]).last == .cancel, "A short, slow drift does not")
+        precondition(stroke([(30, 0.008)]).last == .cancel, "A tap that skids does not")
+        precondition(stroke([(45, 0.008), (10, 0.05)]).last == .cancel, "A flick can be taken back")
+        precondition(stroke([(100, 0.05), (50, 0.1)]).last == .select(.right), "A small recoil keeps the tile")
+        precondition(stroke([(100, 0.05), (40, 0.1)]).last == .cancel, "Pulling back to the centre cancels")
+        // After a long stroke the centre has followed, so cancelling stays cheap.
+        precondition(stroke([(350, 0.05), (700, 0.1), (1_000, 0.15), (700, 0.2), (440, 0.25)]).last == .cancel)
+        precondition(stroke([(300, 0.05), (590, 0.1), (300, 0.15)]).last == .select(.right), "Ordinary strokes keep their origin")
+        print("Swipe feel passed: no dead edges or edge flicker at 2–16 tiles, flicks, recoil, pull-back and long-stroke cancel.")
+    }
+
     static func main() throws {
         testPickerDirection()
+        testSwipeFeel()
         let chord = RecordedShortcut(keyCode: 64, modifiers: (1 << 19) | (1 << 20), keyLabel: "F17")
         let keyFavorite = AppExplorerFavorite(direction: .up, name: "Voice input", shortcut: chord)
         precondition(keyFavorite.isValidDestination)

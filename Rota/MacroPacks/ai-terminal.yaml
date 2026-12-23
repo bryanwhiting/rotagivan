@@ -12,24 +12,24 @@ notes: >-
   its shell before the command is typed. For Terminal.app, copy this file and
   change app to com.apple.Terminal; Cmd+N and Cmd+T mean the same there.
 macros:
-  - name: Claude Code in a new window
+  Claude Code in a new window:
     steps: [cmd+n, {type: "claude"}, return]
     delay: 600
-  - name: Claude Code in a new tab
+  Claude Code in a new tab:
     steps: [cmd+t, {type: "claude"}, return]
     delay: 600
-  - name: Continue the last Claude Code session
+  Continue the last Claude Code session:
     steps: [cmd+n, {type: "claude --continue"}, return]
     delay: 600
-  - name: Resume a Claude Code session
+  Resume a Claude Code session:
     steps: [cmd+n, {type: "claude --resume"}, return]
     delay: 600
-  - name: Codex in a new window
+  Codex in a new window:
     steps: [cmd+n, {type: "codex"}, return]
     delay: 600
-  - name: Codex in a new tab
+  Codex in a new tab:
     steps: [cmd+t, {type: "codex"}, return]
     delay: 600
-  - name: Resume a Codex session
+  Resume a Codex session:
     steps: [cmd+n, {type: "codex resume"}, return]
     delay: 600

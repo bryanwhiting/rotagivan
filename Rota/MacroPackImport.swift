@@ -17,7 +17,7 @@ import UniformTypeIdentifiers
     /// Merge and store. Throws without touching settings when the result would be invalid.
     @discardableResult static func apply(_ pack: MacroPack, to store: SettingsStore) throws -> MacroPackImportResult {
         let merged = try store.settings.resolvedHotkeyDictionary.importing(pack)
-        store.settings.hotkeyDictionary = merged.macros
+        if merged.result.added + merged.result.updated > 0 { store.settings.hotkeyDictionary = merged.macros }
         return merged.result
     }
 
@@ -26,7 +26,7 @@ import UniformTypeIdentifiers
     static func chooseAndImport(into store: SettingsStore, completion: @escaping ([NamedHotkey]?) -> Void = { _ in }) {
         let panel = NSOpenPanel()
         panel.title = "Import macro pack"
-        panel.message = "Choose a Rota macro pack (.yaml). See docs/macro-packs.md for the format."
+        panel.message = "Choose a macro pack (.yaml)."
         panel.allowedContentTypes = yamlTypes
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
@@ -46,7 +46,7 @@ import UniformTypeIdentifiers
             let pack = try MacroPack.parse(contentsOf: url)
             let result = try apply(pack, to: store)
             present(result)
-            let ids = Set(pack.namedHotkeys().map(\.id))
+            let ids = Set(result.macroIDs)
             return store.settings.resolvedHotkeyDictionary.filter { ids.contains($0.id) }
         } catch {
             presentError("Could not import “\(url.lastPathComponent)”", error)
@@ -65,6 +65,10 @@ import UniformTypeIdentifiers
             }
         }
         details.append("Find them under Macros › \(result.pack.name) in the actions table and in the action picker's Macros tab.")
+        if !result.kept.isEmpty {
+            let more = result.kept.count > 5 ? " and \(result.kept.count - 5) more" : ""
+            details.append("No longer in the pack, but kept: " + result.kept.prefix(5).joined(separator: ", ") + more + ".")
+        }
         if let notes = result.pack.notes { details.append("Notes from the pack: " + notes) }
         alert.informativeText = details.joined(separator: "\n\n")
         alert.addButton(withTitle: "OK")

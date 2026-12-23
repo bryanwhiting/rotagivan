@@ -12,34 +12,20 @@ notes: >-
   current view and File → Open Folder… (Cmd+O) opens a folder for Codex.
   "New chat and ask Codex…" types a prompt without sending it.
 macros:
-  - name: New chat
-    keys: cmd+n
-  - name: New temporary chat
-    keys: shift+cmd+n
-  - name: New chat and ask Codex for a plan
+  New chat: cmd+n
+  New temporary chat: shift+cmd+n
+  New chat and ask Codex for a plan:
     steps: [cmd+n, {type: "Look over this project and propose a plan before changing anything."}]
     delay: 600
-  - name: Open folder in Codex…
-    keys: cmd+o
-  - name: Close
-    keys: cmd+w
-  - name: Toggle sidebar
-    keys: shift+cmd+s
-  - name: Toggle navigation panel
-    keys: shift+cmd+e
-  - name: Toggle bottom panel
-    keys: cmd+j
-  - name: Open terminal
-    keys: ctrl+backtick
-  - name: Switch between chat and tabs
-    keys: opt+cmd+b
-  - name: Open browser tab
-    keys: cmd+t
-  - name: Previous tab
-    keys: "shift+cmd+["
-  - name: Next tab
-    keys: "shift+cmd+]"
-  - name: Find
-    keys: cmd+f
-  - name: Keyboard shortcuts
-    keys: cmd+/
+  Open folder in Codex…: cmd+o
+  Close: cmd+w
+  Toggle sidebar: shift+cmd+s
+  Toggle navigation panel: shift+cmd+e
+  Toggle bottom panel: cmd+j
+  Open terminal: ctrl+backtick
+  Switch between chat and tabs: opt+cmd+b
+  Open browser tab: cmd+t
+  Previous tab: shift+cmd+[
+  Next tab: shift+cmd+]
+  Find: cmd+f
+  Keyboard shortcuts: cmd+/

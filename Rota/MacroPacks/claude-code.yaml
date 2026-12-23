@@ -13,40 +13,23 @@ notes: >-
   and the session macros keep working. "New session and ask…" types a prompt
   into the new session without sending it, so you can edit it first.
 macros:
-  - name: New Claude Code session
-    keys: cmd+n
-  - name: New session and ask for a plan
+  New Claude Code session: cmd+n
+  New session and ask for a plan:
     steps: [cmd+n, {type: "Look over this project and propose a plan before changing anything."}]
     delay: 600
-  - name: New session on the right
-    keys: ctrl+cmd+backslash
-  - name: New session below
-    keys: ctrl+cmd+minus
-  - name: Open folder…
-    keys: shift+cmd+o
-  - name: Close session
-    keys: cmd+w
-  - name: Reopen closed session
-    keys: shift+cmd+t
-  - name: Search sessions
-    keys: shift+cmd+k
-  - name: Previous session
-    keys: "shift+cmd+["
-  - name: Next session
-    keys: "shift+cmd+]"
-  - name: Command palette
-    keys: cmd+k
-  - name: Toggle sidebar
-    keys: cmd+b
-  - name: Show side chat
-    keys: "cmd+;"
-  - name: Show files
-    keys: shift+cmd+f
-  - name: Show changes
-    keys: shift+cmd+d
-  - name: Show browser
-    keys: shift+cmd+b
-  - name: Close pane
-    keys: cmd+backslash
-  - name: Keyboard shortcuts
-    keys: cmd+/
+  New session on the right: ctrl+cmd+backslash
+  New session below: ctrl+cmd+minus
+  Open folder…: shift+cmd+o
+  Close session: cmd+w
+  Reopen closed session: shift+cmd+t
+  Search sessions: shift+cmd+k
+  Previous session: shift+cmd+[
+  Next session: shift+cmd+]
+  Command palette: cmd+k
+  Toggle sidebar: cmd+b
+  Show side chat: cmd+;
+  Show files: shift+cmd+f
+  Show changes: shift+cmd+d
+  Show browser: shift+cmd+b
+  Close pane: cmd+backslash
+  Keyboard shortcuts: cmd+/

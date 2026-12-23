@@ -8,10 +8,16 @@ import AppKit
     var openApp: (String, pid_t?) async -> pid_t? = { await MacroApplicationLauncher.open($0, source: $1) }
     var send: (RecordedShortcut, pid_t) async -> Bool = { shortcut, target in
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target else { return false }
-        let events = EventPoster.shortcutEvents(shortcut, heldFlags: CGEventSource.flagsState(.hidSystemState))
+        let held = CGEventSource.flagsState(.hidSystemState)
+        let events = EventPoster.shortcutEvents(shortcut, heldFlags: held, exact: MacroPlayback.shared.exactModifiers)
         guard !events.isEmpty else { return false }
         // Finish each chord's releases even if focus changes mid-chord.
-        await MacroPlayback.postChord(events) { $0.post(tap: .cghidEventTap) }
+        await MacroPlayback.postChord(events) { event in
+            if event.type == .flagsChanged {
+                event.flags = MacroPlayback.currentFlags(event.flags, heldAtStart: held, heldNow: CGEventSource.flagsState(.hidSystemState))
+            }
+            event.post(tap: .cghidEventTap)
+        }
         return NSWorkspace.shared.frontmostApplication?.processIdentifier == target
     }
     /// How long a chord's key stays down before its release is posted.
@@ -29,18 +35,29 @@ import AppKit
             post(event)
         }
     }
+    /// Drops a modifier the user let go of mid-chord, so a later event of the
+    /// chord does not report it as still down.
+    nonisolated static func currentFlags(_ flags: CGEventFlags, heldAtStart: CGEventFlags, heldNow: CGEventFlags) -> CGEventFlags {
+        flags.subtracting(heldAtStart.subtracting(heldNow))
+    }
+    /// Posts typed text, stopping before the next character once focus leaves
+    /// or the task is cancelled. A key that went down always comes back up.
+    static func postText(_ events: [CGEvent], focused: () -> Bool, pause: (UInt64) async -> Void = { try? await Task.sleep(nanoseconds: $0) },
+                         post: (CGEvent) -> Void) async -> Bool {
+        for (index, event) in events.enumerated() {
+            // Pace characters so apps that debounce input keep them in order.
+            if index > 0 { await pause(event.type == .keyUp ? 4_000_000 : 8_000_000) }
+            if event.type != .keyUp { guard focused(), !Task.isCancelled else { return false } }
+            post(event)
+        }
+        return focused()
+    }
     /// Types a text step into the target app as unicode keyboard events.
     var type: (String, pid_t) async -> Bool = { text, target in
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target else { return false }
         let events = EventPoster.textEvents(text)
         guard !events.isEmpty else { return false }
-        for (index, event) in events.enumerated() {
-            // Pace characters so apps that debounce input keep them in order.
-            if index > 0 { try? await Task.sleep(nanoseconds: event.type == .keyUp ? 4_000_000 : 8_000_000) }
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target else { return false }
-            event.post(tap: .cghidEventTap)
-        }
-        return NSWorkspace.shared.frontmostApplication?.processIdentifier == target
+        return await postText(events, focused: { NSWorkspace.shared.frontmostApplication?.processIdentifier == target }) { $0.post(tap: .cghidEventTap) }
     }
     var wait: (TimeInterval) async -> Void = { delay in
         if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
@@ -49,30 +66,46 @@ import AppKit
     /// Brings a website to the front (reusing an open tab when the browser
     /// integration offers one) and returns the browser's pid once it is frontmost.
     var openWebsite: (URL, pid_t?) async -> pid_t? = { await MacroWebsiteLauncher.open($0, source: $1) }
-    private struct Job { let steps: [MacroStep]; let delay: TimeInterval; let target: pid_t?; let scope: MacroScope? }
+    private struct Job { let steps: [MacroStep]; let delay: TimeInterval; let target: pid_t?; let scope: MacroScope?; let exactModifiers: Bool }
     private var jobs: [Job] = []
     private(set) var running = false
+    /// Macros send exactly their recorded modifiers. A single shortcut from a
+    /// tap keeps modifiers held on the keyboard, so Shift+tap can extend it.
+    private(set) var exactModifiers = true
+    /// The app the current sequence is typing into.
+    private var reachedTarget: pid_t?
 
-    func enqueue(_ steps: [MacroStep], delay: TimeInterval, target: pid_t?, scope: MacroScope? = nil) {
+    func enqueue(_ steps: [MacroStep], delay: TimeInterval, target: pid_t?, scope: MacroScope? = nil, exactModifiers: Bool = true) {
         guard jobs.count < 32, !steps.isEmpty, steps.count <= 32, steps.allSatisfy(\.isValid),
               delay.isFinite, (0...2).contains(delay) else { return }
-        jobs.append(Job(steps: steps, delay: delay, target: target, scope: scope))
+        jobs.append(Job(steps: steps, delay: delay, target: target, scope: scope, exactModifiers: exactModifiers))
         guard !running else { return }
         running = true
         Task {
+            var previous: (requested: pid_t?, reached: pid_t?)?
             while !jobs.isEmpty {
                 let job = jobs.removeFirst()
-                _ = await execute(job.steps, delay: job.delay, target: job.target, scope: job.scope)
+                var target = job.target
+                // A scoped macro queued while an earlier one was switching apps
+                // recorded the app that was in front before that switch.
+                if job.scope != nil, let previous, previous.requested == target, currentApp() == previous.reached { target = previous.reached }
+                self.exactModifiers = job.exactModifiers
+                _ = await execute(job.steps, delay: job.delay, target: target, scope: job.scope)
+                previous = (job.target, reachedTarget)
             }
             running = false
         }
     }
 
     /// A scoped macro first brings its app or website to the front, as a prefix
-    /// step in the same serial lane, so every keystroke targets that app.
+    /// step in the same serial lane, so every keystroke targets that app. The
+    /// step delay follows the switch, or is skipped when the app is already in front.
     @discardableResult func execute(_ steps: [MacroStep], delay: TimeInterval, target initialTarget: pid_t?, scope: MacroScope? = nil) async -> Bool {
         guard !steps.isEmpty, steps.count <= 32, steps.allSatisfy(\.isValid), delay.isFinite, (0...2).contains(delay) else { return false }
         var target = initialTarget
+        var switchedApp = false
+        reachedTarget = target
+        defer { reachedTarget = target }
         if let scope {
             guard currentApp() == target else { return false }
             switch scope {
@@ -80,16 +113,16 @@ import AppKit
                 if currentBundleID() == bundleID, let front = currentApp() { target = front }
                 else {
                     guard let opened = await openApp(bundleID, target), currentApp() == opened else { return false }
-                    target = opened
+                    target = opened; switchedApp = true
                 }
             case .website(let url):
                 guard let opened = await openWebsite(url, target), currentApp() == opened else { return false }
-                target = opened
+                target = opened; switchedApp = true
             }
         }
         for (index, step) in steps.enumerated() {
-            if index > 0 || scope != nil { await wait(delay) }
-            guard currentApp() == target else { return false }
+            if index > 0 || switchedApp { await wait(delay) }
+            guard currentApp() == target, !Task.isCancelled else { return false }
             switch step.kind {
             case .openApp:
                 guard let bundleID = step.bundleID, let opened = await openApp(bundleID, target), currentApp() == opened else { return false }

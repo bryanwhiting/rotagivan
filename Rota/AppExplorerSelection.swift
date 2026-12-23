@@ -23,7 +23,21 @@ struct AppExplorerSelection {
     private var finished = false
     private var started = Date.distantPast
     private var maximumTravel = 0.0
+    private var lastAt = Date.distantPast
+    /// A deliberate stroke lights its tile here at any speed.
     static let minimumDistance = 60.0
+    /// A flick lights its tile sooner, and still launches when it lifts short
+    /// of `minimumDistance`. The speed is well above a tap that skids.
+    static let flickDistance = 40.0
+    static let flickSpeed = 1_500.0
+    /// Pulling back inside this radius after a full stroke clears the tile.
+    static let releaseDistance = 45.0
+    /// The centre follows a finger that wanders farther than this, so turning
+    /// around or pulling back to cancel costs the same after any stroke.
+    static let leash = 600.0
+    /// How far past its edge a lit sector holds on, so a finger riding a
+    /// boundary neither flickers nor lifts on nothing.
+    static func edgeHold(halfAngle: Double) -> Double { min(3, halfAngle * 0.2) }
 
     static let deepHoldDuration = 0.48
 
@@ -41,6 +55,9 @@ struct AppExplorerSelection {
         origin = continuation.origin
         last = continuation.point
         started = Date()
+        lastAt = started
+        // The finger has already made a full stroke to get here.
+        maximumTravel = hypot(last.x - origin.x, last.y - origin.y)
     }
 
     mutating func process(_ report: TrackpadReport, at now: Date = Date()) -> Result {
@@ -63,23 +80,29 @@ struct AppExplorerSelection {
         guard let contactID else {
             self.contactID = contact.id
             origin = point; last = point
-            started = now
+            started = now; lastAt = now
             return .waiting
         }
         guard contact.id == contactID, hypot(point.x - last.x, point.y - last.y) < 400 else {
             finished = true; return .cancel
         }
-        last = point
-        let dx = point.x - origin.x, dy = point.y - origin.y
-        maximumTravel = max(maximumTravel, hypot(dx, dy))
+        // Reports can arrive bunched together after a busy main thread.
+        let speed = hypot(point.x - last.x, point.y - last.y) / max(0.004, now.timeIntervalSince(lastAt))
+        last = point; lastAt = now
+        var dx = point.x - origin.x, dy = point.y - origin.y
         let distance = hypot(dx, dy)
+        maximumTravel = max(maximumTravel, distance)
+        if distance > Self.leash {
+            dx *= Self.leash / distance; dy *= Self.leash / distance
+            origin = CGPoint(x: point.x - dx, y: point.y - dy)
+        }
+        let threshold: Double
+        if selected != nil { threshold = maximumTravel >= Self.minimumDistance ? Self.releaseDistance : Self.flickDistance / 2 }
+        else { threshold = speed >= Self.flickSpeed && maximumTravel < Self.minimumDistance ? Self.flickDistance : Self.minimumDistance }
         // Keep continuity and jump detection in physical coordinates. Only the
         // vector used to classify a picker sector follows this preference.
         let sign = invertDirection ? -1.0 : 1.0
-        let direction = distance >= Self.minimumDistance
-            ? (fanOrigin.map { DeepSwipeFan.classify(dx: dx * sign, dy: dy * sign, count: slotCount, origin: $0) }
-                ?? ExplorerSlot.classify(dx: dx * sign, dy: dy * sign, count: slotCount))
-            : nil
+        let direction = distance >= threshold ? sector(dx: dx * sign, dy: dy * sign) : nil
         if fanOrigin == nil, let selected, selected == direction, deepSlots.contains(selected),
            now.timeIntervalSince(selectedAt) >= Self.deepHoldDuration {
             deepSlots.remove(selected)
@@ -89,6 +112,20 @@ struct AppExplorerSelection {
         selected = direction
         selectedAt = now
         return .highlight(direction)
+    }
+
+    /// The lit sector while the finger is within its edge hold, else the nearest
+    /// one. There is no neutral seam: every full stroke points at some tile.
+    private func sector(dx: Double, dy: Double) -> ExplorerSlot? {
+        let angle = atan2(dy, dx) * 180 / .pi
+        let slots = ExplorerSlot.slots(slotCount)
+        func offset(_ slot: ExplorerSlot) -> Double {
+            ExplorerSlot.distance(fanOrigin.map { DeepSwipeFan.angle(for: slot, count: slotCount, origin: $0) } ?? slot.angle, angle)
+        }
+        let half = (fanOrigin == nil ? 360 : DeepSwipeFan.span(count: slots.count)) / Double(slots.count) / 2
+        if let selected, offset(selected) <= half + Self.edgeHold(halfAngle: half) { return selected }
+        if let fanOrigin { return DeepSwipeFan.classify(dx: dx, dy: dy, count: slotCount, origin: fanOrigin) }
+        return slots.min { offset($0) < offset($1) }
     }
 }
 

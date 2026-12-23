@@ -5,6 +5,9 @@ import SwiftUI
         precondition(ExplorerTheme.starburst.title == "Starburst" && ExplorerTheme.starburst.isHUD)
         precondition(!ExplorerHUDMotion.enabled(theme: .starburst, preference: true, reduceMotion: true))
         precondition(!ExplorerHUDMotion.enabled(theme: .starburst, preference: false, reduceMotion: false))
+        precondition(ExplorerHUDMotion.lens(animates: true, wasVisible: true) != nil, "The lens glides between lit tiles")
+        precondition(ExplorerHUDMotion.lens(animates: true, wasVisible: false) == nil, "A hidden lens lights in place")
+        precondition(ExplorerHUDMotion.lens(animates: false, wasVisible: true) == nil)
         let rect = CGRect(x: 0, y: 0, width: 418, height: 310)
         let center = CGPoint(x: rect.midX, y: rect.midY)
         for theme in ExplorerTheme.allCases {

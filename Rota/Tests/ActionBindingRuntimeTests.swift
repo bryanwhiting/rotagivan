@@ -305,6 +305,31 @@ private final class BindingPoster: GestureEventPosting {
             "A stroke that moves away and returns is not a stationary tap")
         controller.dismiss()
 
+        // The same tap binding must not hide the tile until lift.
+        hud.favorites = [AppExplorerFavorite(direction: .up, name: "Docs", url: "https://example.com/docs")]
+        controller.show(waitingForLift: false)
+        opened = []
+        controller.process(report(true))
+        precondition(controller.displayedSelection == nil)
+        controller.process(report(true, y: 400))
+        precondition(controller.displayedSelection == .up, "A swipe too long for a tap lights its tile at once")
+        controller.process(report(true, y: 380))
+        controller.process(report(false))
+        precondition(opened.count == 1 && !controller.isVisible)
+        let motion = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        precondition((controller.commitPulse.shape?.angle == -90) == motion, "A launched tile leaves its commit pulse")
+        if let pulse = controller.commitPulse.window {
+            precondition(!pulse.isKeyWindow && pulse.ignoresMouseEvents && pulse.sharingType == .none)
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(ExplorerCommitPulse.duration + 0.15))
+        precondition(controller.commitPulse.shape == nil && controller.commitPulse.window?.isVisible != true)
+        controller.show(waitingForLift: false)
+        controller.process(report(true, x: 500)); controller.process(report(true, x: 600)); controller.process(report(false))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        precondition(!controller.isVisible && controller.commitPulse.shape == nil, "An empty tile has nothing to confirm")
+        hud.favorites = []
+
         func pairReport(_ firstX: Double?, _ secondX: Double?) -> TrackpadReport {
             var fingers: [FingerContact] = []
             if let firstX { fingers.append(FingerContact(id: 1, x: firstX, y: 500, touching: true, confident: true)) }
@@ -377,6 +402,17 @@ private final class BindingPoster: GestureEventPosting {
         RunLoop.main.run(until: Date().addingTimeInterval(0.04))
         precondition(controller.displayedEntries.first?.name == "Orbit tile",
             "Slow scrubs beyond the threshold must commit exactly once, including staggered lift")
+        for quick in [false, true] {
+            controller.dismiss()
+            controller.show(waitingForLift: false)
+            controller.process(pairReport(500, 530))
+            controller.process(pairReport(440, 470))
+            if !quick { RunLoop.main.run(until: Date().addingTimeInterval(0.25)) }
+            controller.process(pairReport(nil, nil))
+            RunLoop.main.run(until: Date().addingTimeInterval(0.04))
+            precondition(controller.displayedEntries.first?.name == (quick ? "Orbit tile" : "Main tile"),
+                "A short two-finger flick switches HUDs; the same slow drag springs back")
+        }
         controller.dismiss()
         hud.actionBindings = [ActionBinding(trigger: BindingTrigger(gesture: .twoFingerLeft), action: .media(.previous))]
         controller.show(waitingForLift: false)

@@ -61,6 +61,104 @@ enum ExplorerHUDMotion {
         if delta < -180 { delta += 360 }
         return current + delta
     }
+    /// The lens glides only between two lit tiles. A lens that was hidden
+    /// appears on its tile at once instead of sweeping in from the last one.
+    static func lens(animates: Bool, wasVisible: Bool) -> Animation? {
+        animates && wasVisible ? .easeOut(duration: 0.12) : nil
+    }
+}
+
+/// The wedge a choice was made on, about the wheel's centre.
+struct ExplorerCommitShape: Equatable {
+    let angle: Double
+    let innerRadius: Double
+    let outerRadius: Double
+    let halfAngle: Double
+}
+
+/// The HUD closes the instant a tile is chosen, so nothing waits on feedback.
+/// This passive window then shows the chosen wedge lifting outward and fading,
+/// animated entirely by the render server. It never takes focus or clicks, and
+/// is left out of screenshots taken by the action it confirms.
+@MainActor final class ExplorerCommitPulse {
+    static let duration = 0.2
+    private static let size = CGSize(width: 340, height: 340)
+    private var panel: NSPanel?
+    private let wedge = CAShapeLayer()
+    private var generation = 0
+    private(set) var shape: ExplorerCommitShape?
+    var window: NSWindow? { panel }
+
+    /// Builds the window and orders it once, empty, so the first real pulse
+    /// costs well under a millisecond like every later one.
+    func warmUp() {
+        guard panel == nil else { return }
+        let panel = makePanel()
+        self.panel = panel
+        panel.orderFrontRegardless()
+        panel.orderOut(nil)
+    }
+
+    func play(_ shape: ExplorerCommitShape, center: CGPoint) {
+        generation += 1
+        let current = generation, size = Self.size
+        self.shape = shape
+        let panel = panel ?? makePanel()
+        self.panel = panel
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        // Layers count y upward and the HUD counts it downward.
+        wedge.path = ExplorerGlassLens(angle: -shape.angle, innerRadius: shape.innerRadius,
+            outerRadius: shape.outerRadius, halfAngle: shape.halfAngle).path(in: CGRect(origin: .zero, size: size)).cgPath
+        wedge.opacity = 0
+        let fade = CABasicAnimation(keyPath: "opacity"); fade.fromValue = 1; fade.toValue = 0
+        let lift = CABasicAnimation(keyPath: "transform.scale"); lift.fromValue = 1; lift.toValue = 1.09
+        let group = CAAnimationGroup()
+        group.animations = [fade, lift]
+        group.duration = Self.duration
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        wedge.add(group, forKey: "commit")
+        CATransaction.commit()
+        panel.setFrameOrigin(NSPoint(x: center.x - size.width / 2, y: center.y - size.height / 2))
+        panel.orderFrontRegardless()
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.duration) { [weak self] in
+            guard let self, self.generation == current else { return }
+            self.cancel()
+        }
+    }
+
+    func cancel() {
+        guard shape != nil else { return }
+        generation += 1
+        shape = nil
+        wedge.removeAllAnimations()
+        panel?.orderOut(nil)
+    }
+
+    private func makePanel() -> NSPanel {
+        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: Self.size),
+            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.animationBehavior = .none
+        panel.sharingType = .none
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        let view = NSView(frame: NSRect(origin: .zero, size: Self.size))
+        view.wantsLayer = true
+        view.setAccessibilityElement(false)
+        wedge.frame = view.bounds
+        let blue = NSColor(RotaTokens.glassBlue)
+        wedge.fillColor = blue.withAlphaComponent(0.42).cgColor
+        wedge.strokeColor = NSColor.white.withAlphaComponent(0.75).cgColor
+        wedge.lineWidth = 1
+        wedge.shadowColor = blue.cgColor
+        wedge.shadowOpacity = 0.8; wedge.shadowRadius = 8; wedge.shadowOffset = .zero
+        view.layer?.addSublayer(wedge)
+        panel.contentView = view
+        return panel
+    }
 }
 
 extension ExplorerTheme {

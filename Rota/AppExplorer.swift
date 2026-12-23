@@ -60,7 +60,10 @@ extension AppExplorerPresenting {
     private var timer: Timer?
     private var escapeMonitor: Any?
     private var input = AppExplorerSelection(waitingForLift: false)
-    private var localGestureReports: [TrackpadReport] = []
+    private var localGestureReports: [(report: TrackpadReport, time: Date)] = []
+    /// The current one-finger stroke has outgrown every tap gesture, so it now
+    /// drives tile selection directly.
+    private var localGestureHandedOff = false
     private var localGestureStrokeStart = 0
     private var localGestureTapCount = 0
     private var localGestureFingerCount = 0
@@ -116,6 +119,7 @@ extension AppExplorerPresenting {
     private var contactIsDown = false
     private var selectionGeneration: UInt64 = 0
     private let cursorCentering = ExplorerCursorCentering()
+    let commitPulse = ExplorerCommitPulse()
     var cursorPosition: () -> CGPoint? = { CGEvent(source: nil)?.location }
     var centerApplication: ((pid_t, CGPoint?, @escaping () -> Bool) -> Void)?
     var focusApplicationWindow: (pid_t) -> Void = { WindowTiling.focusApplicationWindow(pid: $0) }
@@ -164,6 +168,7 @@ extension AppExplorerPresenting {
     var displayedLauncherSelection: Int { model.launcherSelection }
     var displayedEntries: [ExplorerEntry] { model.entries }
     var displayedMessage: String? { model.message }
+    var displayedSelection: ExplorerSlot? { model.selected }
     var displayedOrbitProgress: Double { model.orbitProgress }
     var displayedHUDMap: [HUDCarouselPreview] { model.carouselPreviews }
     var displayedLayerID: UUID? { heldKeys.activeID }
@@ -234,7 +239,7 @@ extension AppExplorerPresenting {
         windowGroupPath = []; baseWindowGroupPath = []; windowOwnerPath = nil
         windowList = []; windowPage = 0
         model.showingAppWindows = false
-        model.showingMediaControls = false; model.showingTimer = false; model.showingTimer = false
+        model.showingMediaControls = false; model.showingTimer = false
         model.showingWindowManager = false
         model.directWindowManager = false
         controlDirection = nil
@@ -274,7 +279,7 @@ extension AppExplorerPresenting {
         windowGroupPath = []; baseWindowGroupPath = []; windowOwnerPath = nil
         windowList = []; windowPage = 0
         model.showingAppWindows = false
-        model.showingMediaControls = false; model.showingTimer = false; model.showingTimer = false
+        model.showingMediaControls = false; model.showingTimer = false
         model.showingWindowManager = false
         model.directWindowManager = false
         controlDirection = nil
@@ -307,7 +312,7 @@ extension AppExplorerPresenting {
         windowOwnerPath = ownerSlot.map { ownerGroups + [$0] }
         windowList = []; windowPage = 0
         model.showingAppWindows = false
-        model.showingMediaControls = false; model.showingTimer = false; model.showingTimer = false
+        model.showingMediaControls = false; model.showingTimer = false
         model.showingWindowManager = true
         model.directWindowManager = ownerSlot == nil
         controlDirection = ownerSlot
@@ -340,6 +345,7 @@ extension AppExplorerPresenting {
     private func show(waitingForLift: Bool, windowManager: Bool, layerID: UUID? = nil, autoStartVoice: Bool = true) {
         guard !isVisible else { return }
         resetLocalGesture()
+        commitPulse.cancel()
         cursorCentering.cancel()
         selectionGeneration &+= 1
         groupPath = []
@@ -350,7 +356,7 @@ extension AppExplorerPresenting {
         windowGroupPath = []; baseWindowGroupPath = []; windowOwnerPath = nil
         windowList = []; windowPage = 0; model.showingAppWindows = false
         baseGroupPath = []
-        model.showingMediaControls = false; model.showingTimer = false; model.showingTimer = false
+        model.showingMediaControls = false; model.showingTimer = false
         model.showingWindowManager = windowManager
         model.directWindowManager = windowManager
         model.message = nil
@@ -451,6 +457,9 @@ extension AppExplorerPresenting {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.level = .floating
+        // AppKit's own panel fade delays every open and choice by a frame or
+        // more; the HUD draws its own entrance and commit feedback.
+        panel.animationBehavior = .none
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.contentView = NSHostingView(rootView: AppExplorerView(model: model,
@@ -495,6 +504,7 @@ extension AppExplorerPresenting {
             Task.detached(priority: .utility) { _ = await FaviconService.shared.icon(for: url) }
         }
         model.entries = []
+        commitPulse.warmUp()
         // The first global key monitor is the slow one; install and drop it now.
         if let monitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { _ in }) {
             NSEvent.removeMonitor(monitor)
@@ -1250,12 +1260,13 @@ extension AppExplorerPresenting {
             }
             return
         }
-        if !input.waitingForLift && processLocalGesture(report) { return }
+        if input.waitingForLift { localGestureHandedOff = false }
+        else if processLocalGesture(report) { return }
         applySelection(report)
     }
 
-    private func applySelection(_ report: TrackpadReport) {
-        switch input.process(report) {
+    private func applySelection(_ report: TrackpadReport, at time: Date = Date()) {
+        switch input.process(report, at: time) {
         case .waiting: break
         case .highlight(let direction):
             // Publish only a change of sector, not every hardware report.
@@ -1297,12 +1308,23 @@ extension AppExplorerPresenting {
 
     private func chooseDeep(_ direction: ExplorerSlot) {
         guard let fan = model.deepFan, fan.entries.contains(where: { $0.direction == direction }) else { closeDeepFan(); return }
+        let shape = ExplorerCommitShape(angle: DeepSwipeFan.angle(for: direction, count: fan.slotCount, origin: fan.origin),
+            innerRadius: 147, outerRadius: 205, halfAngle: DeepSwipeFan.span(count: fan.slotCount) / Double(fan.slotCount) / 2)
         model.deepFan = nil
         if model.showingWindowManager { windowGroupPath.append(fan.origin) }
         else { groupPath.append(fan.origin) }
         loadEntries()
         model.selected = direction
-        choose(direction)
+        choose(direction, from: shape)
+    }
+
+    /// Confirms a choice that ran something. Opening a group needs none: its
+    /// tiles replace the wheel.
+    private func confirmCommit(_ shape: ExplorerCommitShape, center: CGPoint) {
+        guard configuration().resolvedAnimationsEnabled,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        // The chosen action queued its own work first; never run ahead of it.
+        DispatchQueue.main.async { [weak self] in self?.commitPulse.play(shape, center: center) }
     }
 
     private func closeDeepFan() {
@@ -1321,6 +1343,7 @@ extension AppExplorerPresenting {
         model.orbitProgress = 0
         localGestureTimer?.invalidate(); localGestureTimer = nil
         localGestureReports.removeAll()
+        localGestureHandedOff = false
         localGestureStrokeStart = 0
         localGestureTapCount = 0
         localGestureFingerCount = 0
@@ -1336,13 +1359,20 @@ extension AppExplorerPresenting {
     private func replayLocalGesture(from index: Int = 0) {
         let reports = Array(localGestureReports.dropFirst(index))
         resetLocalGesture()
-        for report in reports where isVisible { applySelection(report) }
+        for (report, time) in reports where isVisible { applySelection(report, at: time) }
     }
 
     /// Recognize assigned HUD gestures before the HUD's sector-selection gate.
     /// Unassigned strokes are replayed through the original selection path.
     private func processLocalGesture(_ report: TrackpadReport) -> Bool {
         if model.orbitSettling { return true }
+        if localGestureHandedOff {
+            let touching = report.contacts.lazy.filter(\.touching).count
+            if touching == 0 { localGestureHandedOff = false }
+            if touching <= 1 { return false }
+            // A second finger turns the stroke back into a possible HUD gesture.
+            localGestureHandedOff = false
+        }
         var gestures = visibleActionBindings.filter { $0.trigger.gesture != nil && $0.isValid }
         if mapNavigationAvailable,
            (configuration().holdLayers ?? []).filter({ $0.isAvailable(in: sourceBundleID) }).count > 0 {
@@ -1398,7 +1428,7 @@ extension AppExplorerPresenting {
             if model.orbitPosition != nil { localGestureReports.removeSubrange(1..<100) }
             else { replayLocalGesture(); return false }
         }
-        localGestureReports.append(report)
+        localGestureReports.append((report, now))
         if !contacts.isEmpty {
             let point = CGPoint(x: contacts.map(\.x).reduce(0, +) / Double(contacts.count),
                                 y: contacts.map(\.y).reduce(0, +) / Double(contacts.count))
@@ -1430,6 +1460,16 @@ extension AppExplorerPresenting {
                 localGestureMaxTravel = max(localGestureMaxTravel, hypot(point.x - (localGestureOrigin?.x ?? point.x),
                     point.y - (localGestureOrigin?.y ?? point.y)))
             }
+            if localGestureFingerCount == 1, localGestureMaxTravel > profile.gestures.tapMaxMovement {
+                // Too far for a tap, and no longer in time for a tap-then-swipe:
+                // light the tile now instead of holding the stroke until lift.
+                let follow = localGestureTapCount == 1 ? profile.singleTapSwipe : profile.doubleTapSwipe
+                if localGestureTapCount == 0 || now.timeIntervalSince(localGestureStarted) > (follow?.resolvedFastDuration ?? 0.18) {
+                    replayLocalGesture(from: localGestureStrokeStart)
+                    localGestureHandedOff = isVisible
+                    return true
+                }
+            }
             if contacts.count == 2, localGestureTapCount == 0, let origin = localGestureOrigin {
                 let dx = localGestureLast.x - origin.x, dy = localGestureLast.y - origin.y
                 let trigger: AppGestureTrigger = abs(dx) >= abs(dy)
@@ -1451,6 +1491,7 @@ extension AppExplorerPresenting {
                             : (abs(dx) >= abs(dy) ? CGPoint(x: dx < 0 ? -1 : 1, y: 0) : CGPoint(x: 0, y: dy < 0 ? -1 : 1))
                         model.orbitOffset = orbitDestination(navigation)?.offset ?? step
                         model.orbitPosition = navigation
+                        model.selected = nil
                         model.orbitTrigger = trigger
                     }
                 }
@@ -1468,7 +1509,9 @@ extension AppExplorerPresenting {
         }
         if let position = model.orbitPosition {
             let target = orbitDestination(position)
-            let commit = target != nil && model.orbitProgress >= 0.45
+            // A slow drag commits near halfway; a quick flick needs less.
+            let flicked = now.timeIntervalSince(localGestureStarted) <= 0.18
+            let commit = target != nil && model.orbitProgress >= (flicked ? 0.3 : 0.45)
             let generation = model.orbitGeneration
             model.orbitSettling = true
             let animate = configuration().resolvedAnimationsEnabled && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -1617,10 +1660,17 @@ extension AppExplorerPresenting {
         return true
     }
 
-    private func choose(_ direction: ExplorerSlot, fromKeyboard: Bool = false) {
+    private func choose(_ direction: ExplorerSlot, fromKeyboard: Bool = false, from fanShape: ExplorerCommitShape? = nil) {
         guard isVisible, !isEditing, model.launcherQuery.isEmpty else { return }
         guard contextIsValid?() != false else { dismiss(); return }
         let entry = model.entries.first { $0.direction == direction }
+        let tile = ExplorerStarburstLayout.airTile(angle: direction.angle, depth: min(5, model.levelNames.count), slotCount: model.slotCount)
+        let shape = fanShape ?? ExplorerCommitShape(angle: direction.angle, innerRadius: tile.innerRadius,
+            outerRadius: tile.outerRadius, halfAngle: tile.halfAngle)
+        let wheel = panel.map { CGPoint(x: $0.frame.midX, y: $0.frame.midY - AppExplorerView.liveOffset) }
+        defer {
+            if entry != nil, let wheel, !isVisible || entry?.mediaAction != nil { confirmCommit(shape, center: wheel) }
+        }
         if let channel = entry?.slackChannel {
             RotaActionUsage.record(.slackChannel(channel))
             dismiss()
@@ -2036,7 +2086,7 @@ extension AppExplorerPresenting {
         }
         if model.showingMediaControls {
             guard contextIsValid?() != false else { dismiss(); return }
-            model.showingMediaControls = false; model.showingTimer = false; model.showingTimer = false
+            model.showingMediaControls = false; model.showingTimer = false
             controlDirection = model.showingWindowManager ? windowOwnerPath?.last : nil
             heldKeys.leave(to: groupPath)
             refreshGroup()
@@ -2200,7 +2250,7 @@ extension AppExplorerPresenting {
         windowGroupPath = []; baseWindowGroupPath = []; windowOwnerPath = nil
         model.showingWindowManager = false
         model.directWindowManager = false
-        model.showingMediaControls = false; model.showingTimer = false; model.showingTimer = false
+        model.showingMediaControls = false; model.showingTimer = false
         heldKeys = ExplorerScopedHeldKeys()
         baseGroupPath = []
         model.message = nil
@@ -2432,6 +2482,8 @@ private struct HUDOrbitTransform: ViewModifier, Animatable {
     @Published var deepFan: ExplorerDeepFan?
     @Published var mode: AppExplorerMode = .favorites
     @Published var groupNames: [String] = []
+    /// Completed levels: a Window Manager opened on its own is level one.
+    var levelNames: [String] { directWindowManager ? Array(groupNames.dropFirst()) : groupNames }
     @Published var groupDirections: [ExplorerSlot] = []
     @Published var groupSlotCounts: [Int] = []
     @Published var canEdit = false
@@ -2477,6 +2529,9 @@ struct AppExplorerView: View {
     @State private var appeared = false
     @State private var reticleRotation = -135.0
     @State private var lensAngle = 0.0
+    @State private var lensLit = false
+    /// The live wheel sits above centre to leave room for its footer.
+    static let liveOffset = -38.0
     var onSelect: (ExplorerSlot) -> Void
     var onCancel: () -> Void
     var onDeepSelect: (ExplorerSlot) -> Void = { _ in }
@@ -2689,12 +2744,15 @@ struct AppExplorerView: View {
             DispatchQueue.main.async(execute: enter)
         }
         .onReceive(model.$selected.removeDuplicates()) { direction in
-            withAnimation(feedback) {
-                reticleRotation = ExplorerHUDMotion.nearestAngle(from: reticleRotation, to: reticleAngle(direction))
-            }
-            if let direction {
-                withAnimation(animates ? .spring(response: 0.3, dampingFraction: 0.82) : nil) {
+            if model.theme.isFloating {
+                guard let direction, isAvailable(model.entries.first { $0.direction == direction }) else { lensLit = false; return }
+                withAnimation(ExplorerHUDMotion.lens(animates: animates, wasVisible: lensLit)) {
                     lensAngle = ExplorerHUDMotion.nearestAngle(from: lensAngle, to: direction.angle)
+                }
+                lensLit = true
+            } else {
+                withAnimation(feedback) {
+                    reticleRotation = ExplorerHUDMotion.nearestAngle(from: reticleRotation, to: reticleAngle(direction))
                 }
             }
         }
@@ -2708,10 +2766,10 @@ struct AppExplorerView: View {
             }
         }
         .modifier(HUDOrbitTransform(x: -cameraX, y: -cameraY))
-        .offset(y: showsCarousel && !(isPreview && settingsWorkspace) ? -38 : 0)
+        .offset(y: showsCarousel && !(isPreview && settingsWorkspace) ? Self.liveOffset : 0)
         .frame(width: 950, height: 850)
         .background {
-            if showsCarousel { carouselBackdrop.offset(y: isPreview && settingsWorkspace ? 0 : -38) }
+            if showsCarousel { carouselBackdrop.offset(y: isPreview && settingsWorkspace ? 0 : Self.liveOffset) }
         }
         .overlay(alignment: .bottom) {
             if showsCarousel && !(isPreview && settingsWorkspace) {
@@ -2905,7 +2963,7 @@ struct AppExplorerView: View {
     }
 
     private var starburst: some View {
-        let names = model.directWindowManager ? Array(model.groupNames.dropFirst()) : model.groupNames
+        let names = model.levelNames
         let depth = min(5, names.count)
         let center = CGPoint(x: 209, y: 155)
         return ZStack {
@@ -2921,7 +2979,8 @@ struct AppExplorerView: View {
                         outerRadius: tile.outerRadius, halfAngle: tile.halfAngle)
                         .frame(width: 418, height: 310)
                         .opacity(lensVisible ? 1 : 0)
-                        .animation(feedback, value: lensVisible)
+                        // Light at once under the finger; only fade away.
+                        .animation(lensVisible ? nil : feedback, value: lensVisible)
                 }
             }
             // Each completed level leaves a concentric breadcrumb. The lit
@@ -3034,7 +3093,6 @@ struct AppExplorerView: View {
             ?? (entry?.isWebURL == true ? (entry?.url?.absoluteString ?? "Invalid URL") : (entry?.name ?? "Empty slot")))
         .accessibilityLabel("\(direction.title): \(entry?.name ?? "Empty slot")\(chromeProfileDescription.map { ", Chrome profile: \($0)" } ?? "")\(entry?.isActiveApp == true ? ", Active app" : "")")
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .animation(feedback, value: selected)
     }
 
     private func deepFan(_ fan: ExplorerDeepFan) -> some View {

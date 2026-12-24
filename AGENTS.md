@@ -16,3 +16,11 @@ The copy in `/Applications/Rota.app` is always a published release, installed an
 - Keep version labels sourced from bundle metadata, not hardcoded UI strings.
 - Report the version and build in the final response, and explicitly distinguish published from installed. Never imply the user is testing a fix that has not been installed.
 - Signing is never ad hoc. `Rota/build.sh` signs with Developer ID once set up (`Rota/.signing/developer-id`, or `ROTA_SIGN_IDENTITY` in CI), else with the Apple Development identity from Xcode (`Rota/.signing/apple-development`, `scripts/apple-development-setup.sh`), otherwise with the persistent Rotagivan Development identity pinned by Rota/.signing/certificate.pem. Never regenerate these identities, try to export the non-extractable development key, or weaken the designated requirements (certificate-pinned for the self-signed identity, team-pinned for Apple-issued ones). Do not reset permissions or modify signing trust without authorization.
+
+## Worktree cleanup
+
+- Work in the current checkout by default. Create a worktree only when several agents will edit this repo at the same time.
+- After a change is finished, remove every worktree you or your subagents created for it. The agent that started the work does this once its subagents are done; never remove the worktree you are running in.
+- Before removing one, confirm that no process or agent is using it, `git status --porcelain` is empty, and its commits are pushed (or merged into the main branch if the repo has no remote). Check ignored files for anything worth keeping, such as `.env` files or local data.
+- Remove it with `git worktree remove <path>`, then run `git worktree prune`. Never use `--force` or `rm -rf`, and keep the branch.
+- Leave worktrees you did not create alone. In your final message, list any worktree you kept and why.

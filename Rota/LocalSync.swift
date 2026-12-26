@@ -78,7 +78,13 @@ actor SettingsFile {
     /// Reads the file and folds in every other copy a sync service left behind.
     /// `base` is the version those copies started from.
     func fetch(known: String?, base: SettingsTree?) throws -> SyncRemote {
-        guard let (data, modified) = try read() else { return SyncRemote(token: "", content: .empty) }
+        guard let (data, modified) = try read() else {
+            // Saving would create whatever file the link names, wherever that is.
+            if (try? FileManager.default.destinationOfSymbolicLink(atPath: file.path)) != nil {
+                return SyncRemote(token: "", content: .unreadable("settings.yaml is a link to a file that does not exist. Fix the link, or replace it with this Mac’s settings to create that file."))
+            }
+            return SyncRemote(token: "", content: .empty)
+        }
         let token = SyncFiles.digest(data)
         let copies = conflicts(file)
         combined = []
@@ -194,6 +200,12 @@ actor SettingsFile {
         try await requireIdleRepository()
         try await git.run(["fetch", "-q"] + (await upstream(remote) == nil ? [remote] : []), in: folder)
         guard let upstream = await upstream(remote) else { gitMessage = "Nothing to pull yet."; return }
+        // Links are followed, so one that arrives in a commit could point Rota at any
+        // file on this Mac. Only a link this repository already has is kept.
+        func entry(_ commit: String) async -> String? { try? await git.run(["ls-tree", commit, "--", Self.name], in: folder) }
+        if let incoming = await entry(upstream), incoming.hasPrefix("120000 "), await entry("HEAD") != incoming {
+            throw Failure.git("In \(upstream), settings.yaml was replaced by a symbolic link. Rota did not pull it. Restore the file there, then sync again.")
+        }
         // A mistake in the file is for the person to fix, not for a merge to replace.
         if let current = try read() { _ = try Self.document(current.data, modified: current.modified) }
         if (try? await git.run(["rev-parse", "--verify", "-q", "HEAD"], in: folder)) == nil, try await !commit() {

@@ -483,7 +483,22 @@ struct ConfigurationTests {
         rejected(exported.replacingOccurrences(of: "formatVersion: 1", with: "formatVersion: 900"), "unsupported version")
         rejected(exported + "\nformatVersion: 1\n", "duplicate keys")
         rejected(exported + "\n---\nhello: world\n", "multiple documents")
+        // A file from an agent can't grant Chrome history access, but keeps what the person granted.
+        var granting = factory
+        granting.settings.searchChromeHistory = true
+        granting.profiles = ["default", "work"].map { ConfigurationProfile(id: $0, name: $0, settings: granting.settings, shortcuts: factory.shortcuts) }
+        granting.activeConfigurationID = "default"
+        var current = granting
+        current.settings.searchChromeHistory = nil; current.profiles![0].settings.searchChromeHistory = nil
+        let imported = granting.withoutNewHistoryAccess(comparedTo: current)
+        precondition(imported.settings.searchChromeHistory == nil && imported.profiles!.map(\.settings.resolvedSearchChromeHistory) == [false, true])
+        precondition(granting.withoutNewHistoryAccess(comparedTo: granting).profiles!.allSatisfy(\.settings.resolvedSearchChromeHistory))
         rejected("formatVersion: &version 1\nsettings: *version", "aliases")
+        var bomb = "a0: &a0 [x, x]\n"
+        for level in 1...22 { bomb += "a\(level): &a\(level) [*a\(level - 1), *a\(level - 1)]\n" }
+        let bombStarted = Date()
+        rejected(bomb + "? *a22\n: 1\n", "alias bomb in a mapping key")
+        precondition(Date().timeIntervalSince(bombStarted) < 1, "aliases were expanded")
         rejected(String(repeating: "x", count: 1_048_577), "oversized input")
         let nonfinite = exported.replacingOccurrences(of: "smoothing: [^\\n]+", with: "smoothing: .nan", options: .regularExpression)
         precondition(nonfinite != exported)

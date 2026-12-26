@@ -17,18 +17,31 @@ enum SyncKeychain {
     /// Logins saved while the app was named Rotagivan. The first read copies
     /// one to the current service; the old item is left in place.
     static let legacyService = "local.rotagivan.sync.v2"
+    /// The Keychain calls, replaceable so tests stay away from the login Keychain.
+    struct Items {
+        var read: (_ service: String, _ server: String, _ allowInteraction: Bool) throws -> Data?
+        var save: (_ data: Data, _ service: String, _ server: String) throws -> Void
+        var remove: (_ service: String, _ server: String) -> OSStatus
+        static let keychain = Items(read: readData, save: saveData, remove: { SecItemDelete(query($1, service: $0) as CFDictionary) })
+    }
+    /// Stands in for a login after signing out while the legacy item, which macOS
+    /// may refuse to delete for an app signed differently, is still there.
+    private static let signedOut = Data("signed out".utf8)
     private static func query(_ server: String, service: String = service) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: service,
          kSecAttrAccount as String: server]
     }
-    static func read(server: String, allowInteraction: Bool = false) throws -> SyncAccount? {
-        if let account = try read(server: server, service: service, allowInteraction: allowInteraction) { return account }
-        guard let legacy = try read(server: server, service: legacyService, allowInteraction: allowInteraction) else { return nil }
-        try save(legacy, server: server)
+    static func read(server: String, allowInteraction: Bool = false, items: Items = .keychain) throws -> SyncAccount? {
+        if let data = try items.read(service, server, allowInteraction) {
+            return data == signedOut ? nil : try JSONDecoder().decode(SyncAccount.self, from: data)
+        }
+        guard let data = try items.read(legacyService, server, allowInteraction) else { return nil }
+        let legacy = try JSONDecoder().decode(SyncAccount.self, from: data)
+        try save(legacy, server: server, items: items)
         return legacy
     }
-    private static func read(server: String, service: String, allowInteraction: Bool) throws -> SyncAccount? {
+    private static func readData(service: String, server: String, allowInteraction: Bool) throws -> Data? {
         var request = query(server, service: service)
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -38,20 +51,26 @@ enum SyncKeychain {
         guard status == errSecSuccess, let data = result as? Data else {
             throw ConfigurationError("Keychain could not read the saved login (\(status)).")
         }
-        return try JSONDecoder().decode(SyncAccount.self, from: data)
+        return data
     }
-    static func save(_ account: SyncAccount, server: String) throws {
-        let data = try JSONEncoder().encode(account)
+    static func save(_ account: SyncAccount, server: String, items: Items = .keychain) throws {
+        try items.save(JSONEncoder().encode(account), service, server)
+    }
+    private static func saveData(_ data: Data, service: String, server: String) throws {
         let attributes: [String: Any] = [kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
-        var status = SecItemUpdate(query(server) as CFDictionary, attributes as CFDictionary)
+        var status = SecItemUpdate(query(server, service: service) as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
-            status = SecItemAdd(query(server).merging(attributes) { _, new in new } as CFDictionary, nil)
+            status = SecItemAdd(query(server, service: service).merging(attributes) { _, new in new } as CFDictionary, nil)
         }
         guard status == errSecSuccess else { throw ConfigurationError("Keychain could not save the login (\(status)).") }
     }
-    static func remove(server: String) throws {
-        let status = SecItemDelete(query(server) as CFDictionary)
+    static func remove(server: String, items: Items = .keychain) throws {
+        let legacy = items.remove(legacyService, server)
+        guard legacy == errSecSuccess || legacy == errSecItemNotFound else {
+            return try items.save(signedOut, service, server) // Else the next launch would sign in again.
+        }
+        let status = items.remove(service, server)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw ConfigurationError("Keychain could not remove the login (\(status)).")
         }

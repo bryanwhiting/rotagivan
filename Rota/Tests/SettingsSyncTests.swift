@@ -136,6 +136,13 @@ final class FakeSyncServer: @unchecked Sendable {
         var count = server.requests.count
         await a.pass(.localChange); check(server.requests.count == count)
         await a.pass(); check(server.requests.count == count + 1 && a.sync.notModifiedResponses == 1)
+        // A revision no server reaches is an error, not an overflow on every launch.
+        let hostile = FakeSyncServer(), target = TestMac("Target", server: hostile, start: base)
+        await target.signIn(create: true)
+        hostile.revision = .max; hostile.ciphertext = nil
+        await target.pass()
+        check(target.sync.error?.contains("invalid revision") == true, target.sync.error ?? "no error")
+        await target.sync.prepareToQuit()
         // API keys travel in the sealed document.
         a.sync.setSecret("OPENROUTER_API_KEY", value: " sk-fixture "); await a.pass(.localChange)
         check(server.revision == 2 && !server.ciphertext!.contains("sk-fixture"))

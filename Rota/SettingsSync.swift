@@ -601,6 +601,7 @@ struct SyncCredentials {
             let record: CloudSettings
             do { record = try await self.authorized(userID, "settings", method: "GET", ifNoneMatch: known.map { "\"\($0)\"" }) }
             catch is SyncNotModified { return SyncRemote(token: known ?? "0", content: .unchanged) }
+            guard (0..<Int(1) << 53).contains(record.revision) else { throw ConfigurationError("The server sent an invalid revision.") }
             let token = String(record.revision)
             if let known, let known = Int(known), record.revision < known {
                 return SyncRemote(token: token, content: .unreadable("The cloud returned an older copy than this Mac already synced."))

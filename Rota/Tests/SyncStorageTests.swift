@@ -47,6 +47,20 @@ import Foundation
             detail: String(repeating: "long ", count: 300), action: opens)]
         check(command.settings.applicationCommands![0].isValid)
         _ = try command.yaml()
+        // Signing out lasts, even when macOS keeps the login saved by Rotagivan.
+        for deletable in [true, false] {
+            var stored: [String: Data] = [SyncKeychain.legacyService: try JSONEncoder().encode(SyncAccount(token: "t", userID: "u", email: "e", expiresAt: 1, master: Data([1])))]
+            let items = SyncKeychain.Items(read: { service, _, _ in stored[service] }, save: { data, service, _ in stored[service] = data }, remove: { service, _ in
+                if service == SyncKeychain.legacyService, !deletable { return errSecInvalidOwnerEdit }
+                return stored.removeValue(forKey: service) == nil ? errSecItemNotFound : errSecSuccess
+            })
+            check(try SyncKeychain.read(server: "s", items: items)?.userID == "u")
+            try SyncKeychain.remove(server: "s", items: items)
+            check(try SyncKeychain.read(server: "s", items: items) == nil)
+            check(stored[SyncKeychain.service].map { !String(decoding: $0, as: UTF8.self).contains("token") } ?? true)
+            try SyncKeychain.save(SyncAccount(token: "n", userID: "new", email: "e", expiresAt: 1), server: "s", items: items)
+            check(try SyncKeychain.read(server: "s", items: items)?.userID == "new")
+        }
         print("Sync storage passed: stable fingerprints, one copy of each profile, older files load.")
     }
 }

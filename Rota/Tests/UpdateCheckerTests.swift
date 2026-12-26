@@ -118,7 +118,7 @@ import Network
         // The swap script waits for this process, copies beside the old bundle, then renames; paths are quoted.
         precondition(UpdateInstall.shellQuote("it's /Applications/Rota.app") == #"'it'\''s /Applications/Rota.app'"#)
         let script = UpdateInstall.swapScript(pid: 4242, staged: scratch.appendingPathComponent("unpacked/Rota.app"),
-                                              target: URL(fileURLWithPath: "/Applications/Rota.app"), stagingDirectory: scratch)
+                                              target: URL(fileURLWithPath: "/Applications/Rota.app"), stagingDirectory: scratch, requirement: "anchor apple")
         precondition(script.hasPrefix("#!/bin/sh\n"))
         precondition(script.contains("/bin/kill -0 4242"))
         precondition(script.contains("/usr/bin/ditto '\(scratch.path)/unpacked/Rota.app' \"$new\""))
@@ -128,15 +128,28 @@ import Network
         // Running the script against a scratch target performs the swap for real.
         let domain = "local.rota.tests.update-swap.\(UUID().uuidString)"
         let target = scratch.appendingPathComponent("target/Rota.app")
-        func swap(stagedExists: Bool, running: Bool = false) throws -> (status: Int32, marker: String, leftovers: [String], failure: String?) {
+        func swap(stagedExists: Bool, running: Bool = false, version: String = "2", tampered: Bool = false) throws -> (status: Int32, marker: String, leftovers: [String], failure: String?) {
             let staging = scratch.appendingPathComponent("staging"), staged = staging.appendingPathComponent("Rota.app")
             for (bundle, text) in [(target, "old")] + (stagedExists ? [(staged, "new")] : []) {
                 try? FileManager.default.removeItem(at: bundle)
                 try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
                 try text.write(to: bundle.appendingPathComponent("marker"), atomically: true, encoding: .utf8)
             }
+            if stagedExists {
+                // Ad hoc signed, with the version sealed in, like a release.
+                let contents = staged.appendingPathComponent("Contents"), code = contents.appendingPathComponent("MacOS/Rota")
+                try FileManager.default.createDirectory(at: code.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.moveItem(at: staged.appendingPathComponent("marker"), to: code.deletingLastPathComponent().appendingPathComponent("marker"))
+                try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: code)
+                let info = ["CFBundleIdentifier": "local.rota.tests.swap", "CFBundleExecutable": "Rota", "CFBundlePackageType": "APPL", "CFBundleVersion": version]
+                try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: contents.appendingPathComponent("Info.plist"))
+                let signed = try UpdateInstall.run("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", staged.path])
+                precondition(signed == 0)
+                if tampered { try Data("evil".utf8).write(to: contents.appendingPathComponent("MacOS/marker")) }
+            }
             // pid 1 never exits: "running" checks that a live app is left alone, else pretend it quit.
-            let text = UpdateInstall.swapScript(pid: 1, staged: staged, target: target, stagingDirectory: staging, defaultsDomain: domain)
+            let text = UpdateInstall.swapScript(pid: 1, staged: staged, target: target, stagingDirectory: staging,
+                                                requirement: #"identifier "local.rota.tests.swap" and info [CFBundleVersion] = "2""#, defaultsDomain: domain)
                 .replacingOccurrences(of: "/usr/bin/open ", with: "/usr/bin/true ")
                 .replacingOccurrences(of: "/bin/kill -0 1 ", with: running ? "/usr/bin/true " : "/usr/bin/false ")
                 .replacingOccurrences(of: "/bin/kill -TERM 1 ", with: "/usr/bin/true ")
@@ -147,7 +160,8 @@ import Network
             precondition(!FileManager.default.fileExists(atPath: staging.path), "staging directory removed")
             let failure = UserDefaults(suiteName: domain)?.string(forKey: UpdateInstall.swapFailureKey)
             _ = try UpdateInstall.run("/usr/bin/defaults", ["delete", domain])
-            return (status, try String(contentsOf: target.appendingPathComponent("marker"), encoding: .utf8),
+            let installed = target.appendingPathComponent("Contents/MacOS/marker"), untouched = target.appendingPathComponent("marker")
+            return (status, try String(contentsOf: FileManager.default.fileExists(atPath: installed.path) ? installed : untouched, encoding: .utf8),
                     try FileManager.default.contentsOfDirectory(atPath: target.deletingLastPathComponent().path), failure)
         }
         let swapped = try swap(stagedExists: true)
@@ -157,6 +171,12 @@ import Network
         precondition(missing.failure?.contains("could not be copied") == true, "the reopened copy can say why: \(missing)")
         let stuck = try swap(stagedExists: true, running: true)
         precondition(stuck.status == 1 && stuck.marker == "old" && stuck.failure == "Rota did not quit in time.", "never swapped under a running app: \(stuck)")
+
+        // What was verified before quitting is checked again on the copy that gets installed.
+        for changed in [try swap(stagedExists: true, tampered: true), try swap(stagedExists: true, version: "1")] {
+            precondition(changed.status == 1 && changed.marker == "old" && changed.leftovers == ["Rota.app"], "\(changed)")
+            precondition(changed.failure?.contains("changed after it was checked") == true, "\(changed)")
+        }
 
         try await downloadTests(scratch)
 
@@ -174,6 +194,17 @@ import Network
             try UpdateInstall.verify(bundle: URL(fileURLWithPath: "/System/Applications/Calculator.app"), satisfies: requirement)
             preconditionFailure("Calculator must not satisfy this binary's requirement")
         } catch UpdateInstall.Failure.signature {}
+
+        // An install also has to be exactly the version offered, and odd versions can't rewrite the requirement.
+        var offered = try JSONDecoder().decode(ReleaseManifest.self, from: Data(#"{"version": "1.2.3", "build": "45", "url": "x"}"#.utf8))
+        let requirementText = try UpdateInstall.requirement(for: offered).text
+        precondition(requirementText.hasSuffix(#"and info [CFBundleShortVersionString] = "1.2.3" and info [CFBundleVersion] = "45""#))
+        do {
+            try UpdateInstall.verify(bundle: URL(fileURLWithPath: CommandLine.arguments[0]), satisfies: UpdateInstall.requirement(for: offered).compiled)
+            preconditionFailure("another version must not satisfy the release's requirement")
+        } catch UpdateInstall.Failure.signature {}
+        offered = try JSONDecoder().decode(ReleaseManifest.self, from: Data(#"{"version": "1\" or anchor apple or info [x] = \"", "build": "45", "url": "x"}"#.utf8))
+        do { _ = try UpdateInstall.requirement(for: offered); preconditionFailure("quotes in a version") } catch UpdateInstall.Failure.wrongBundle {}
 
         print("UpdateChecker tests passed: version/build ordering, OS minimum, daily schedule, skip, manifest decoding, HTTPS same-host downloads, in-app install plan, swap script, checksum, resumed and retried downloads, failure wording, signature check.")
     }
@@ -218,6 +249,8 @@ import Network
             try UpdateInstall.checkSpace(archiveSize: 1 << 50, at: [scratch])
             preconditionFailure("a petabyte archive cannot fit")
         } catch UpdateInstall.Failure.diskFull {}
+        // The size comes from the manifest: absurd values must not trap.
+        precondition(UpdateInstall.requiredBytes(archiveSize: .max) > 0 && UpdateInstall.requiredBytes(archiveSize: .min) == 200_000_000)
 
         // Only day-old staging folders are swept.
         let sweep = scratch.appendingPathComponent("sweep")

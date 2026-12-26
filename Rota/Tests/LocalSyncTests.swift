@@ -118,6 +118,23 @@ extension AppConfiguration { var speed: Double { (settings.normal.cursorSpeed * 
         _ = try await detached.write(tree(5), token: detached.fetch(known: nil, base: nil).token)
         do { try await detached.commitAndPush(); fatalError("committed off a branch") } catch SettingsFile.Failure.git(let reason) { check(reason.contains("not on a branch"), reason) }
         check(try await git.run(["rev-parse", "HEAD"], in: detached.folder) == head)
+        // Another person's commit cannot turn the file into a link out of the repository,
+        // and settings are never written through a link to a file that does not exist.
+        let outside = root.appendingPathComponent("outside-the-repository")
+        let evilRemote = root.appendingPathComponent("evil.git")
+        try await git.run(["clone", "-q", "--bare", remote.path, evilRemote.path], in: root)
+        for name in ["evil", "victim"] { try await git.run(["clone", "-q", evilRemote.path, root.appendingPathComponent(name).path], in: root) }
+        let evil = root.appendingPathComponent("evil"), victim = SettingsFile(folder: root.appendingPathComponent("victim"))
+        try fm.removeItem(at: evil.appendingPathComponent("settings.yaml"))
+        try fm.createSymbolicLink(at: evil.appendingPathComponent("settings.yaml"), withDestinationURL: outside)
+        try await git.run(["commit", "-qam", "link"], in: evil); try await git.run(["push", "-q"], in: evil)
+        do { try await victim.pull(); fatalError("pulled a link in place of the settings") }
+        catch SettingsFile.Failure.git(let reason) { check(reason.contains("symbolic link"), reason) }
+        check(try fm.attributesOfItem(atPath: victim.file.path)[.type] as? FileAttributeType == .typeRegular)
+        let dangling = SettingsFile(folder: evil)
+        guard case .unreadable(let missing) = try await dangling.fetch(known: nil, base: nil).content else { fatalError("a dangling link looked like an empty folder") }
+        check(missing.contains("link"), missing)
+        check(!fm.fileExists(atPath: outside.path))
         // Settings only a newer Rota can read are never replaced by a merge.
         let older = try await clone("older")
         let future = try bytes("settings.yaml", in: one).replacingOccurrences(of: "cursorSpeed: 0.6\n", with: "cursorSpeed: 0.6\n        futureSetting: 1\n", options: [], range: nil)

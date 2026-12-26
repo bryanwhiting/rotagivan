@@ -273,6 +273,12 @@ import ConfigurationYAML
         rejected("- just\n- a list\n", "mapping", "not a mapping")
         rejected("format: [a, b]\nname: X\nmacros: []\n", "format", "format not a string")
         rejected("format: rota-macro-pack/1\nname: X\nmacros:\n  - name: &a A\n    keys: *a\n", "YAML", "anchors rejected")
+        // Aliases used as a mapping key are expanded while parsing: a few lines could hang Rota for good.
+        var bomb = "a0: &a0 [x, x]\n"
+        for level in 1...22 { bomb += "a\(level): &a\(level) [*a\(level - 1), *a\(level - 1)]\n" }
+        let bombStarted = Date()
+        rejected(bomb + "? *a22\n: 1\n", "YAML", "alias bomb in a mapping key")
+        precondition(Date().timeIntervalSince(bombStarted) < 1, "aliases were expanded")
 
         // Every error carries its line, and one pass reports all of them.
         func message(_ yaml: String) -> String {

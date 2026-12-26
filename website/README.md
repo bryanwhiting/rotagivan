@@ -62,7 +62,8 @@ notarization and the Gatekeeper status, see `../docs/customer-distribution.md`.
 
 - **CSS is inlined** in every page (`build.inlineStylesheets`), so the first response paints. `src/styles/global.css` holds what all pages share; `src/styles/stage.css` holds the home page's older sections and is added by `Layout` only when `stage` is set. Put page-only styles in their own file, not in `global.css`.
 - **Links are ready before the click.** Speculation rules prerender Download, Pricing and Changelog on hover and prefetch home; browsers without them fetch the page on hover or touch.
-- **Caching:** `/_astro/*` is immutable for a year, set in `worker/index.js` so that a 404 during a rollout is never kept. Pages last 60 seconds and images and the video a day (`public/_headers`). Cloudflare compresses text itself.
+- **Caching:** `/_astro/*` is immutable for a year, set in `worker/index.js` so that a 404 during a rollout is never kept. Pages last 60 seconds and images (`/hero/*` included) and the video a day (`public/_headers`). Cloudflare compresses text itself.
+- **Security headers:** `scripts/csp.mjs` adds the content security policy, frame and HSTS headers to `dist/_headers` after each build, allowing the page's own inline scripts by hash. A third-party script, image or request needs a matching source there.
 - **The tour video** answers byte ranges through `worker/range.js`, because Workers Static Assets does not.
 
 `public/og.jpg` and `public/apple-touch-icon.png` are drawn by `scripts/social-image.mjs`. Add new public pages to `public/sitemap.xml`.

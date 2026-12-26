@@ -18,8 +18,11 @@ Database queries derive the user ID from that session, never from request data.
 - Session tokens are 256 random bits; only their SHA-256 hashes are in D1.
   Auth-version checks prevent an in-flight old-password login from bypassing a
   password change. Changing passwords revokes the old device sessions.
-- Per-location native rate limiting plus atomic D1 limits per email and IP;
-  authenticated requests are limited per user. Expired records are pruned daily.
+- Per-location native rate limiting plus atomic D1 limits per email and IP (an
+  IPv6 /64 counts as one client); authenticated requests are limited per user.
+  A network that signed in to an account within 30 days keeps its own login
+  budget (stored as a hash in `auth_limits`), so a stranger cannot lock the
+  owner out by using up the per-email limit. Expired records are pruned daily.
 - Bounded JSON/YAML payloads, prepared statements, generic authentication errors,
   no CORS/cookie authentication, no credential/body logging, no-store responses.
 - Since app 1.1.248 the `password` field the app sends is a 64-hex login

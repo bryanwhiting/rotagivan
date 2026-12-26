@@ -1,5 +1,5 @@
 // Stripe Checkout, webhook fulfilment and license verification for Voice mode.
-import { error, json, readJSON } from "./http.js";
+import { error, json, readJSON, readText } from "./http.js";
 import { stripeRequest, verifyStripeEvent } from "./stripe.js";
 import {
   DEVICE_PATTERN,
@@ -66,37 +66,41 @@ export async function handleCheckoutSession(request, env) {
 
 // POST /api/stripe/webhook
 export async function handleWebhook(request, env) {
-  const payload = await request.text();
+  const payload = await readText(request, 1024 * 1024);
   let event;
   try {
     event = await verifyStripeEvent(payload, request.headers.get("stripe-signature"), env.STRIPE_WEBHOOK_SECRET);
   } catch (err) {
     return error(400, "invalid_signature", `Webhook rejected: ${err.message}.`);
   }
-  const seen = await env.DB.prepare(
-    "INSERT OR IGNORE INTO stripe_events (id, type, received_at) VALUES (?, ?, ?)",
-  ).bind(event.id, event.type, nowSeconds()).run();
-  if (seen.meta?.changes === 0) return json({ received: true, duplicate: true });
+  const seen = await env.DB.prepare("SELECT id FROM stripe_events WHERE id = ?").bind(event.id).first();
+  if (seen) return json({ received: true, duplicate: true });
   try {
-    await applyEvent(event, env);
+    // One transaction: an event is recorded only with its effect, so a failure
+    // at any point leaves Stripe's retry something to process.
+    const effect = eventStatement(event, env);
+    await env.DB.batch([
+      ...(effect ? [effect] : []),
+      env.DB.prepare("INSERT OR IGNORE INTO stripe_events (id, type, received_at) VALUES (?, ?, ?)")
+        .bind(event.id, event.type, nowSeconds()),
+    ]);
   } catch (err) {
-    // Let Stripe retry: forget the event so the retry is processed.
-    await env.DB.prepare("DELETE FROM stripe_events WHERE id = ?").bind(event.id).run();
     console.error("webhook processing failed", event.type, err.message);
     return error(500, "processing_failed", "Webhook processing failed.");
   }
   return json({ received: true });
 }
 
-async function applyEvent(event, env) {
+/** The one statement an event causes, or null when it changes nothing. */
+function eventStatement(event, env) {
   const object = event.data?.object ?? {};
   const now = nowSeconds();
   switch (event.type) {
     case "checkout.session.completed":
     case "checkout.session.async_payment_succeeded": {
-      if (!["paid", "no_payment_required"].includes(object.payment_status)) return; // async payment pending
-      if (object.metadata?.product !== "rotagivan-voice") return; // not created by /api/checkout
-      await env.DB.prepare(
+      if (!["paid", "no_payment_required"].includes(object.payment_status)) return null; // async payment pending
+      if (object.metadata?.product !== "rotagivan-voice") return null; // not created by /api/checkout
+      return env.DB.prepare(
         `INSERT INTO licenses (license_key, status, entitlements, email, stripe_customer_id,
            stripe_checkout_session_id, stripe_subscription_id, stripe_payment_intent_id, mode, created_at, updated_at)
          VALUES (?, 'active', '["voice"]', ?, ?, ?, ?, ?, ?, ?, ?)
@@ -111,27 +115,25 @@ async function applyEvent(event, env) {
         object.mode === "payment" ? "payment" : "subscription",
         now,
         now,
-      ).run();
-      return;
+      );
     }
     case "customer.subscription.created":
     case "customer.subscription.updated":
     case "customer.subscription.deleted": {
       const status = event.type === "customer.subscription.deleted" ? "canceled" : object.status;
-      await env.DB.prepare(
-        "UPDATE licenses SET status = ?, updated_at = ? WHERE stripe_subscription_id = ?",
-      ).bind(ACTIVE.has(status) ? "active" : status, now, object.id).run();
-      return;
+      // Stripe may deliver out of order; canceled is final, so a late update cannot revive it.
+      return env.DB.prepare(
+        "UPDATE licenses SET status = ?, updated_at = ? WHERE stripe_subscription_id = ? AND status <> 'canceled'",
+      ).bind(ACTIVE.has(status) ? "active" : status, now, object.id);
     }
     case "charge.refunded": {
-      if (!object.payment_intent || !object.refunded) return; // partial refunds keep the license
-      await env.DB.prepare(
+      if (!object.payment_intent || !object.refunded) return null; // partial refunds keep the license
+      return env.DB.prepare(
         "UPDATE licenses SET status = 'refunded', updated_at = ? WHERE stripe_payment_intent_id = ?",
-      ).bind(now, object.payment_intent).run();
-      return;
+      ).bind(now, object.payment_intent);
     }
     default:
-      return; // Unhandled event types are acknowledged and ignored.
+      return null; // Unhandled event types are acknowledged and ignored.
   }
 }
 
@@ -156,22 +158,17 @@ export async function handleLicenseVerify(request, env) {
     return error(403, "license_inactive", `License is ${license.status}.`, { valid: false, status: license.status });
   }
   const now = nowSeconds();
-  const existing = await env.DB.prepare(
-    "SELECT device_id FROM activations WHERE license_key = ? AND device_id = ?",
-  ).bind(licenseKey, deviceId).first();
-  if (existing) {
-    await env.DB.prepare("UPDATE activations SET last_seen = ? WHERE license_key = ? AND device_id = ?")
-      .bind(now, licenseKey, deviceId).run();
-  } else {
-    const maxDevices = intVar(env.LICENSE_MAX_DEVICES, 3);
-    const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM activations WHERE license_key = ?")
-      .bind(licenseKey).first();
-    if ((count?.n ?? 0) >= maxDevices) {
-      return error(409, "device_limit", `This license is already active on ${maxDevices} Macs.`, { valid: false });
-    }
-    await env.DB.prepare(
-      "INSERT INTO activations (license_key, device_id, first_seen, last_seen) VALUES (?, ?, ?, ?)",
-    ).bind(licenseKey, deviceId, now, now).run();
+  const maxDevices = intVar(env.LICENSE_MAX_DEVICES, 3);
+  // One statement, so racing Macs cannot all pass the count. A known Mac never uses a new slot.
+  const activated = await env.DB.prepare(
+    `INSERT INTO activations (license_key, device_id, first_seen, last_seen)
+     SELECT ?1, ?2, ?3, ?3
+     WHERE EXISTS (SELECT 1 FROM activations WHERE license_key = ?1 AND device_id = ?2)
+        OR (SELECT COUNT(*) FROM activations WHERE license_key = ?1) < ?4
+     ON CONFLICT (license_key, device_id) DO UPDATE SET last_seen = excluded.last_seen`,
+  ).bind(licenseKey, deviceId, now, maxDevices).run();
+  if (!activated.meta.changes) {
+    return error(409, "device_limit", `This license is already active on ${maxDevices} Macs.`, { valid: false });
   }
   let entitlements;
   try {

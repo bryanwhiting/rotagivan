@@ -3,6 +3,8 @@
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=()
 
+# The content security policy is added at build time: see scripts/csp.mjs.
+
 # /_astro/* is set in worker/index.js: a rule here would also mark 404s immutable.
 
 # Stable names, rarely replaced.
@@ -15,6 +17,9 @@
 /rota-tour-poster.jpg
   Cache-Control: public, max-age=86400
 /rota-tour.mp4
+  Cache-Control: public, max-age=86400
+
+/hero/*
   Cache-Control: public, max-age=86400
 
 # Pages: a minute, so a page fetched on hover is still there for the click.

@@ -36,7 +36,10 @@ export function hostRedirect(request, env) {
   const url = new URL(request.url);
   const aliases = (env.REDIRECT_HOSTS ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
   if (!env.SITE_URL || !aliases.includes(url.host.toLowerCase()) || isServicePath(url.pathname)) return null;
-  const target = new URL(url.pathname + url.search, env.SITE_URL);
+  // Assigned, not parsed: a path such as //evil.example/ would parse as another host.
+  const target = new URL(env.SITE_URL);
+  target.pathname = url.pathname;
+  target.search = url.search;
   if (target.host === url.host) return null;
   return new Response(null, {
     status: 301,
@@ -68,7 +71,8 @@ export async function route(request, env) {
   if (pathname === "/download/latest" && read) return handleLatestDownload(request, env, "dmg");
   if (pathname === "/download/latest.zip" && read) return handleLatestDownload(request, env, "zip");
   if (pathname.startsWith("/releases/") && read) {
-    return handleReleaseFile(request, env, decodeURIComponent(pathname.slice("/releases/".length)));
+    // Release names need no escaping, so an escaped one is simply not found.
+    return handleReleaseFile(request, env, pathname.slice("/releases/".length));
   }
 
   if (pathname === "/api/checkout" && method === "POST") return handleCheckout(request, env);

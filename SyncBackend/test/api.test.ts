@@ -5,6 +5,7 @@ import schema from '../migrations/0001_accounts.sql?raw';
 import sessionVersions from '../migrations/0002_session_versions.sql?raw';
 import vaultSchema from '../migrations/0003_vault.sql?raw';
 import { vaultMessage, grantMessage } from '../src/vault';
+import worker from '../src/index';
 
 type Login = { token: string; userID: string; email: string };
 const password = 'a test password that is never used elsewhere';
@@ -113,6 +114,56 @@ it('enforces global email attempt limits across IPs', async () => {
   await env.DB.prepare('INSERT INTO auth_limits(key,count,expires_at) VALUES (?,10,?)')
     .bind('email:' + Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(email))).toString('hex'), Math.floor(Date.now()/1000)+60).run();
   expect((await call('login','POST',{email,password})).status).toBe(429);
+});
+it('lets the owner sign in from a known network while strangers exhaust the email limit', async () => {
+  const email = 'victim@example.test', home = '198.51.100.7';
+  expect((await call('register','POST',{email,password},undefined,home)).status).toBe(200);
+  for (let i = 0; i < 10; i++) await call('login','POST',{email,password:'a wrong password'});
+  // Password guessing stays blocked everywhere else, even with the right password.
+  expect((await call('login','POST',{email,password})).status).toBe(429);
+  expect((await call('login','POST',{email,password},undefined,home)).status).toBe(200);
+  // The known network has a bounded budget of its own, and only for its own account.
+  let last = 200;
+  for (let i = 0; i < 10; i++) last = (await call('login','POST',{email,password:'a wrong password'},undefined,home)).status;
+  expect(last).toBe(429);
+});
+it('counts one IPv6 /64 as one client', async () => {
+  const statuses = [];
+  for (let i = 0; i < 22; i++) statuses.push((await call('login','POST',{},undefined,`2001:db8:1:2::${i.toString(16)}`)).status);
+  expect(statuses).toContain(429);
+  expect((await call('login','POST',{},undefined,'2001:db8:1:3::1')).status).toBe(400);
+  expect((await call('login','POST',{},undefined,'2001:db8::1')).status).toBe(400);
+});
+it('answers an unchanged poll in two round trips without reading the document', async () => {
+  const a = await register();
+  await call('settings','PUT',{yaml:'large document',baseRevision:0},a.token);
+  const rows: unknown[] = [];
+  let trips = 0;
+  const native = new WeakMap<object, D1PreparedStatement>();
+  const wrap = (statement: D1PreparedStatement): D1PreparedStatement => {
+    const counted = {
+      bind: (...values: unknown[]) => wrap(statement.bind(...values)),
+      first: async () => { trips++; const row = await statement.first(); rows.push(row); return row; },
+      run: async () => { trips++; return statement.run(); }
+    } as unknown as D1PreparedStatement;
+    native.set(counted, statement);
+    return counted;
+  };
+  const DB = { prepare: (sql: string) => wrap(env.DB.prepare(sql)),
+    batch: async (statements: D1PreparedStatement[]) => { trips++; return env.DB.batch(statements.map(s => native.get(s)!)); } };
+  const response = await worker.fetch(new Request('https://sync.test/v1/settings', { headers: {
+    Authorization: `Bearer ${a.token}`, 'If-None-Match': '"1"' } }) as never, { ...env, DB } as unknown as Env);
+  expect(response.status).toBe(304);
+  expect(JSON.stringify(rows)).not.toContain('large document');
+  expect(trips).toBe(2);
+});
+it('limits authenticated requests per user', async () => {
+  const a = await register();
+  await env.DB.prepare('INSERT INTO auth_limits(key,count,expires_at) VALUES (?,119,?)').bind(`user:${a.userID}`, Math.floor(Date.now()/1000)+60).run();
+  expect((await call('settings','GET',undefined,a.token)).status).toBe(200);
+  expect((await call('settings','GET',undefined,a.token)).status).toBe(429);
+  await env.DB.prepare('UPDATE auth_limits SET expires_at=0').run();
+  expect((await call('settings','GET',undefined,a.token)).status).toBe(200);
 });
 it('rejects a stale auth-version token even if issued after password rotation', async () => {
   const a = await register();

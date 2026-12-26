@@ -56,6 +56,7 @@ export async function handleLatestJSON(request, env) {
     headers: {
       "content-type": TYPES.json,
       "cache-control": "public, max-age=60, must-revalidate",
+      "x-content-type-options": "nosniff",
       "access-control-allow-origin": "*",
       etag: object.httpEtag,
     },
@@ -112,6 +113,12 @@ export function newestFirst(a, b) {
 
 /** GET /releases.json: {"releases": [manifest, ...]}, newest first, download URLs on the asked host. */
 export async function handleReleasesJSON(request, env) {
+  // One bucket read per release is too much work for every visit, so each edge
+  // location keeps the list for its minute. The query is not part of the key.
+  const cache = request.method === "GET" ? globalThis.caches?.default : undefined;
+  const key = new URL("/releases.json", request.url).toString();
+  const cached = await cache?.match(key);
+  if (cached) return cached;
   let body = null;
   if (request.method !== "HEAD") {
     const entries = await listReleaseManifests(env);
@@ -126,13 +133,16 @@ export async function handleReleasesJSON(request, env) {
     }
     body = JSON.stringify({ releases }, null, 2) + "\n";
   }
-  return new Response(body, {
+  const response = new Response(body, {
     headers: {
       "content-type": TYPES.json,
       "cache-control": "public, max-age=60",
+      "x-content-type-options": "nosniff",
       "access-control-allow-origin": "*",
     },
   });
+  await cache?.put(key, response.clone());
+  return response;
 }
 
 export async function handleLatestDownload(request, env, format = "dmg") {
@@ -162,6 +172,7 @@ export async function handleReleaseFile(request, env, name) {
   headers.set("content-type", TYPES[extension] ?? "application/octet-stream");
   headers.set("etag", object.httpEtag);
   headers.set("accept-ranges", "bytes");
+  headers.set("x-content-type-options", "nosniff");
   // Versioned names never change contents.
   headers.set("cache-control", "public, max-age=31536000, immutable");
   if (extension === "dmg" || extension === "zip") {

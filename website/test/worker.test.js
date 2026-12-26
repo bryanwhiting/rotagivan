@@ -400,3 +400,112 @@ test("hashed assets are cached for a year, but a missing one is not", async () =
   assert.equal(await cache("/_astro/b.js"), "public, max-age=31536000, immutable");
   assert.equal(await cache("/_astro/gone.js"), "no-store");
 });
+
+test("an alias host never redirects off the site", async () => {
+  const { env } = await makeEnv({ REDIRECT_HOSTS: "www.rota.example" });
+  for (const path of ["//evil.example/", "/\\evil.example/", "///evil.example/a?b=c"]) {
+    const response = await worker.fetch(new Request(`https://www.rota.example${path}`), env);
+    assert.equal(response.status, 301);
+    assert.equal(new URL(response.headers.get("location")).host, "rota.example", path);
+  }
+});
+
+test("a badly escaped release path is not found, not a failure", async () => {
+  const { env } = await makeEnv();
+  assert.equal((await call(env, "/releases/%")).status, 404);
+});
+
+test("request bodies are cut off at the limit instead of being buffered", async () => {
+  const { env } = await makeEnv();
+  for (const [path, limit] of [["/api/license/verify", 16 * 1024], ["/api/stripe/webhook", 1024 * 1024]]) {
+    let sent = 0;
+    const body = new ReadableStream({
+      pull(controller) {
+        sent += 65536;
+        if (sent > 16 * 1024 * 1024) controller.close();
+        else controller.enqueue(new Uint8Array(65536));
+      },
+    });
+    const response = await call(env, path, { method: "POST", body, duplex: "half" });
+    assert.equal(response.status, 413, path);
+    assert.ok(sent <= limit + 4 * 65536, `${path} read ${sent} bytes`);
+  }
+});
+
+test("racing activations cannot exceed the device limit", async () => {
+  const { env } = await makeEnv({ LICENSE_MAX_DEVICES: "2" });
+  await deliver(env, completed());
+  const licenseKey = env.DB.raw.prepare("SELECT license_key FROM licenses").get().license_key;
+  const verify = (deviceId) => call(env, "/api/license/verify", { method: "POST", body: JSON.stringify({ licenseKey, deviceId }) });
+  const statuses = (await Promise.all(Array.from({ length: 6 }, (_, i) => verify(`device-0000000${i}`)))).map((r) => r.status);
+  assert.deepEqual(statuses.sort(), [200, 200, 409, 409, 409, 409]);
+  assert.equal(env.DB.raw.prepare("SELECT COUNT(*) AS n FROM activations").get().n, 2);
+});
+
+test("a webhook that dies before its license is saved is processed when Stripe retries", async () => {
+  const { env } = await makeEnv();
+  // The Worker is evicted: the license is never written and no cleanup runs.
+  const { prepare, batch } = env.DB;
+  const dead = () => Promise.reject(new Error("evicted"));
+  env.DB.prepare = (sql) => (/INTO licenses|DELETE FROM stripe_events/.test(sql) ? { bind: () => ({ run: dead, runNow() { throw new Error("evicted"); } }) } : prepare(sql));
+  await deliver(env, completed()).catch(() => {});
+  Object.assign(env.DB, { prepare, batch });
+  const retry = await deliver(env, completed());
+  assert.equal(retry.status, 200);
+  assert.equal(env.DB.raw.prepare("SELECT COUNT(*) AS n FROM licenses").get().n, 1);
+});
+
+test("a late subscription update does not revive a canceled license", async () => {
+  const { env } = await makeEnv();
+  await deliver(env, completed());
+  const event = (id, type, status) => ({ id, type, data: { object: { id: "sub_123", status } } });
+  const status = () => env.DB.raw.prepare("SELECT status FROM licenses").get().status;
+  await deliver(env, event("evt_a", "customer.subscription.updated", "past_due"));
+  await deliver(env, event("evt_b", "customer.subscription.updated", "active"));
+  assert.equal(status(), "active", "a paid invoice restores a past due license");
+  await deliver(env, event("evt_c", "customer.subscription.deleted", "canceled"));
+  await deliver(env, event("evt_d", "customer.subscription.updated", "active"));
+  assert.equal(status(), "canceled");
+});
+
+test("releases.json reads the bucket once a minute per host, whatever the query", async () => {
+  const RELEASES = fakeR2({ "releases/Rota-1.0.0-1.json": JSON.stringify({ version: "1.0.0", build: "1", url: "/releases/Rota-1.0.0-1.dmg" }) });
+  let lists = 0;
+  const { env } = await makeEnv({ REDIRECT_HOSTS: "old.example", RELEASES: { ...RELEASES, list: (o) => (lists++, RELEASES.list(o)) } });
+  const store = new Map();
+  globalThis.caches = {
+    default: {
+      match: async (key) => store.get(key.url ?? key)?.clone(),
+      put: async (key, response) => void store.set(key.url ?? key, response),
+    },
+  };
+  try {
+    const first = await (await call(env, "/releases.json")).text();
+    const second = await call(env, "/releases.json?bust=1");
+    assert.equal(await second.text(), first);
+    assert.equal(second.headers.get("cache-control"), "public, max-age=60");
+    assert.equal(lists, 1);
+    const old = await (await worker.fetch(new Request("https://old.example/releases.json"), env)).json();
+    assert.equal(old.releases[0].url, "https://old.example/releases/Rota-1.0.0-1.dmg");
+  } finally {
+    delete globalThis.caches;
+  }
+});
+
+test("Worker responses forbid content sniffing", async () => {
+  const { env } = await makeEnv({ RELEASES: fakeR2({ "latest.json": "{}", "releases/a.txt": "<script>" }) });
+  for (const path of ["/latest.json", "/releases.json", "/releases/a.txt", "/api/unknown"]) {
+    assert.equal((await call(env, path)).headers.get("x-content-type-options"), "nosniff", path);
+  }
+});
+
+test("the content security policy allows exactly the built inline scripts", async () => {
+  const { securityHeaders } = await import("../scripts/csp.mjs");
+  const html = '<script type="module">let a=1;</script><script src="/x.js"></script><script type="application/ld+json">{}</script>';
+  const policy = securityHeaders([html, html]);
+  const hash = Buffer.from(await webcrypto.subtle.digest("SHA-256", Buffer.from("let a=1;"))).toString("base64");
+  assert.match(policy, new RegExp(`script-src 'self' 'sha256-${hash.replace(/[+/]/g, "\\$&")}';`));
+  assert.match(policy, /frame-ancestors 'none'/);
+  assert.match(policy, /X-Frame-Options: DENY/);
+  assert.ok(policy.split("\n").every((line) => line.length < 2000), "Cloudflare's _headers line limit");
+});

@@ -21,11 +21,27 @@ export function fakeD1() {
           return { results: db.prepare(sql).all(...params) };
         },
         async run() {
+          return statement.runNow();
+        },
+        runNow() {
           const info = db.prepare(sql).run(...params);
           return { success: true, meta: { changes: Number(info.changes) } };
         },
       };
       return statement;
+    },
+    /** Like D1: every statement commits, or none does. */
+    async batch(statements) {
+      db.exec("BEGIN");
+      try {
+        // These statements finish synchronously, so nothing interleaves with the transaction.
+        const results = statements.map((s) => s.runNow());
+        db.exec("COMMIT");
+        return results;
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
     },
   };
 }

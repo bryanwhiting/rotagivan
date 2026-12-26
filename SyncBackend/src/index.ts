@@ -65,28 +65,63 @@ function json(value: unknown, status = 200, extra: Record<string, string> = {}):
 // cheaply: an unchanged document costs one small 304 instead of a 1 MB body.
 const etag = (revision: number) => `"${revision}"`;
 // Global, atomic counters complement the per-location native rate limiter.
+const COUNT = `ON CONFLICT(key) DO UPDATE SET count=CASE WHEN expires_at<=? THEN 1 ELSE count+1 END,
+    expires_at=CASE WHEN expires_at<=? THEN ? ELSE expires_at END RETURNING count`;
+const tooMany = () => new HTTPError(429, 'Too many requests. Try again in a minute.');
 async function limit(env: Env, key: string, maximum: number): Promise<void> {
   const now = seconds();
-  const result = await env.DB.prepare(`INSERT INTO auth_limits(key,count,expires_at) VALUES (?,1,?)
-    ON CONFLICT(key) DO UPDATE SET count=CASE WHEN expires_at<=? THEN 1 ELSE count+1 END,
-    expires_at=CASE WHEN expires_at<=? THEN ? ELSE expires_at END RETURNING count`)
+  const result = await env.DB.prepare(`INSERT INTO auth_limits(key,count,expires_at) VALUES (?,1,?) ${COUNT}`)
     .bind(key, now + 60, now, now, now + 60).first<{ count: number }>();
-  if (!result || result.count > maximum) throw new HTTPError(429, 'Too many requests. Try again in a minute.');
+  if (!result || result.count > maximum) throw tooMany();
+}
+// One subscriber controls a whole IPv6 /64, so it counts as one client.
+function network(ip: string): string {
+  if (!ip.includes(':')) return ip;
+  const [head, tail] = ip.split('::').map(part => part ? part.split(':') : []);
+  const groups = tail ? [...head, ...Array<string>(Math.max(0, 8 - head.length - tail.length)).fill('0'), ...tail] : head;
+  return `${groups.slice(0, 4).map(group => parseInt(group, 16).toString(16)).join(':')}::/64`;
+}
+// The per-email limit stops guessing from many networks, but anyone can use it
+// up. A network that signed in to this account within 30 days has its own
+// budget, so its owner is not locked out by a stranger's attempts.
+const knownNetwork = (email: string, client: string) => digest(`${email}\n${client}`);
+async function limitEmail(env: Env, email: string, client: string): Promise<void> {
+  try { await limit(env, `email:${digest(email)}`, 10); }
+  catch (error) {
+    if (!(error instanceof HTTPError)) throw error;
+    const key = knownNetwork(email, client);
+    const known = await env.DB.prepare('SELECT 1 AS known FROM auth_limits WHERE key=? AND expires_at>?').bind(`known:${key}`, seconds()).first();
+    if (!known) throw error;
+    await limit(env, `known-login:${key}`, 10);
+  }
 }
 type User = { id: string; email: string; password_hash: string; auth_version: number };
 async function session(request: Request, env: Env): Promise<{ id: string; email: string; tokenHash: string }> {
   const header = request.headers.get('authorization') ?? '';
   if (!/^Bearer [a-f0-9]{64}$/.test(header)) throw new HTTPError(401, 'Please sign in again.');
   const tokenHash = digest(header.slice(7));
-  const user = await env.DB.prepare(`SELECT users.id, users.email FROM sessions JOIN users ON users.id=sessions.user_id
-    WHERE sessions.token_hash=? AND sessions.expires_at>? AND sessions.auth_version=users.auth_version`).bind(tokenHash, seconds()).first<{ id: string; email: string }>();
+  const now = seconds();
+  const active = `FROM sessions JOIN users ON users.id=sessions.user_id
+    WHERE sessions.token_hash=? AND sessions.expires_at>? AND sessions.auth_version=users.auth_version`;
+  // One round trip looks up the session and counts the request against its user.
+  const [users, counts] = await env.DB.batch<{ id: string; email: string; count: number }>([
+    env.DB.prepare(`SELECT users.id, users.email ${active}`).bind(tokenHash, now),
+    env.DB.prepare(`INSERT INTO auth_limits(key,count,expires_at) SELECT 'user:'||users.id,1,? ${active} ${COUNT}`)
+      .bind(now + 60, tokenHash, now, now, now, now + 60)
+  ]);
+  const user = users.results[0];
   if (!user) throw new HTTPError(401, 'Please sign in again.');
-  return { ...user, tokenHash };
+  if (!(counts.results[0]?.count <= 120)) throw tooMany();
+  return { id: user.id, email: user.email, tokenHash };
 }
-async function issueSession(env: Env, user: { id: string; email: string; auth_version: number }): Promise<Response> {
+async function issueSession(env: Env, user: { id: string; email: string; auth_version: number }, client: string): Promise<Response> {
   const token = randomBytes(32).toString('hex');
   const expiresAt = seconds() + SESSION_SECONDS;
-  await env.DB.prepare('INSERT INTO sessions(token_hash,user_id,expires_at,auth_version) VALUES (?,?,?,?)').bind(digest(token), user.id, expiresAt, user.auth_version).run();
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO sessions(token_hash,user_id,expires_at,auth_version) VALUES (?,?,?,?)').bind(digest(token), user.id, expiresAt, user.auth_version),
+    env.DB.prepare('INSERT INTO auth_limits(key,count,expires_at) VALUES (?,1,?) ON CONFLICT(key) DO UPDATE SET expires_at=excluded.expires_at')
+      .bind(`known:${knownNetwork(user.email, client)}`, expiresAt)
+  ]);
   return json({ token, userID: user.id, email: user.email, expiresAt });
 }
 
@@ -98,27 +133,26 @@ async function route(request: Request, env: Env): Promise<Response> {
   // Native-client API: no cookie auth, CORS or browser-origin requests.
   if (request.headers.has('origin')) throw new HTTPError(403, 'Browser requests are not supported.');
   if (url.search) throw new HTTPError(400, 'Query parameters are not supported.');
-  const ip = request.headers.get('cf-connecting-ip') ?? 'local';
+  const client = network(request.headers.get('cf-connecting-ip') ?? 'local');
   if (request.method === 'POST' && ['/v1/register','/v1/login'].includes(path)) {
-    if (!(await env.AUTH_LIMITER.limit({ key: digest(ip) })).success) throw new HTTPError(429, 'Too many attempts. Try again in a minute.');
-    await limit(env, `ip:${digest(ip)}`, 20);
+    if (!(await env.AUTH_LIMITER.limit({ key: digest(client) })).success) throw new HTTPError(429, 'Too many attempts. Try again in a minute.');
+    await limit(env, `ip:${digest(client)}`, 20);
     const input = await body(request);
     const email = emailValue(input.email), password = passwordValue(input.password);
-    await limit(env, `email:${digest(email)}`, 10);
+    await limitEmail(env, email, client);
     if (path === '/v1/register') {
       const hash = await hashPassword(password);
       const id = crypto.randomUUID();
       const result = await env.DB.prepare('INSERT INTO users(id,email,password_hash,created_at) VALUES (?,?,?,?) ON CONFLICT(email) DO NOTHING')
         .bind(id, email, hash, seconds()).run();
       if (!result.meta.changes) throw new HTTPError(409, 'Unable to create this account. Try signing in.');
-      return issueSession(env, { id, email, auth_version: 0 });
+      return issueSession(env, { id, email, auth_version: 0 }, client);
     }
     const user = await env.DB.prepare('SELECT id,email,password_hash,auth_version FROM users WHERE email=?').bind(email).first<User>();
     if (!(await verifyPassword(password, user?.password_hash)) || !user) throw new HTTPError(401, 'Email or password is incorrect.');
-    return issueSession(env, user);
+    return issueSession(env, user, client);
   }
   const user = await session(request, env);
-  await limit(env, `user:${user.id}`, 120);
   if (path === '/v1/vault' || path.startsWith('/v1/vault/')) return routeVault(request, env, user.id, body);
   if (request.method === 'POST' && path === '/v1/logout') {
     await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(user.tokenHash).run();
@@ -136,13 +170,15 @@ async function route(request: Request, env: Env): Promise<Response> {
       env.DB.prepare('DELETE FROM sessions WHERE user_id=? AND auth_version<=?').bind(user.id, stored.auth_version)
     ]);
     if (!changed[0].meta.changes) throw new HTTPError(409, 'Password changed on another device. Sign in again.');
-    return issueSession(env, { ...user, auth_version: stored.auth_version + 1 });
+    return issueSession(env, { ...user, auth_version: stored.auth_version + 1 }, client);
   }
   if (request.method === 'GET' && path === '/v1/settings') {
-    const row = await env.DB.prepare('SELECT yaml,revision,updated_at AS updatedAt FROM settings WHERE user_id=?').bind(user.id).first<{ yaml: string; revision: number; updatedAt: number }>();
+    const known = (request.headers.get('if-none-match') ?? '').split(',').map(v => v.trim());
+    // An unchanged poll must not pull up to 1 MB of YAML out of D1 to discard it.
+    const row = await env.DB.prepare(`SELECT CASE WHEN '"'||revision||'"' IN (SELECT value FROM json_each(?)) THEN NULL ELSE yaml END AS yaml,
+      revision,updated_at AS updatedAt FROM settings WHERE user_id=?`).bind(JSON.stringify(known), user.id).first<{ yaml: string; revision: number; updatedAt: number }>();
     const revision = row?.revision ?? 0;
-    const match = request.headers.get('if-none-match');
-    if (match && match.split(',').map(v => v.trim()).includes(etag(revision))) {
+    if (known.includes(etag(revision))) {
       return new Response(null, { status: 304, headers: { 'Cache-Control': 'no-store', 'ETag': etag(revision) } });
     }
     return json(row ?? { yaml: null, revision: 0, updatedAt: null }, 200, { 'ETag': etag(revision) });

@@ -225,7 +225,17 @@ final class FakeSyncServer: @unchecked Sendable {
         // The wrong password signs nobody in.
         let c = TestMac("C", server: server, start: base)
         await c.signIn(password: "not the right password"); check(c.sync.account == nil && c.applied == 0)
+        check(c.sync.signInRefused && !server.passwordsSeen.contains("not the right password"), "a refused sign-in gave the server the password")
         await c.signIn(password: "another fixture password"); check(c.tree == a.tree)
+
+        check(!c.sync.signInRefused)
+        // An account that still uses the typed password signs in only when the person says so, and is upgraded.
+        let oldServer = FakeSyncServer(), old = TestMac("Old", server: oldServer, start: base)
+        oldServer.users["pair@example.com"] = .init(password: "a long fixture password", id: "old")
+        await old.signIn(); check(old.sync.account == nil && old.sync.signInRefused)
+        await old.sync.authenticate(email: "pair@example.com", password: "a long fixture password", create: false, olderAccount: true)
+        check(old.sync.unlocked && old.sync.error == nil && !old.sync.signInRefused, old.sync.error ?? "")
+        check(oldServer.users["pair@example.com"]!.password != "a long fixture password", "the account was not upgraded")
 
         // Upgrading from the previous sync format with an unsent edit on one side
         // and a newer cloud copy on the other keeps both.

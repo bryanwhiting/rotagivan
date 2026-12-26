@@ -94,6 +94,8 @@ struct SyncCredentials {
     @Published private(set) var busy = false
     @Published private(set) var manualSyncing = false
     @Published private(set) var error: String?
+    /// The last sign-in was refused, so the account may predate derived logins.
+    @Published private(set) var signInRefused = false
     @Published private(set) var syncStatus = "Choose where your settings live."
     /// What the last merge did, when it is worth knowing.
     @Published private(set) var notice: String?
@@ -315,9 +317,11 @@ struct SyncCredentials {
     private func isCurrent(_ token: UUID) -> Bool { !shuttingDown && generation == token && !Task.isCancelled }
 
     /// Sign in or create the account. The server receives a key derived from the
-    /// password, never the password itself. An account created by an older build
-    /// (which sent the real password) is upgraded on its first sign-in here.
-    func authenticate(email rawEmail: String, password: String, create: Bool) async {
+    /// password, never the password itself. Only `olderAccount`, which the person
+    /// confirms, sends the password as typed: accounts made before 1.1.248 use it,
+    /// and are moved to the derived key at once. Doing that on every refusal would
+    /// give the server the password, and so the settings key, after any typo.
+    func authenticate(email rawEmail: String, password: String, create: Bool, olderAccount: Bool = false) async {
         guard credentialsReady, !busy, !shuttingDown else { return }
         busy = true; error = nil
         do {
@@ -329,7 +333,7 @@ struct SyncCredentials {
                 signed = try await request("register", method: "POST", payload: ["email": email, "password": secret], token: nil)
             } else {
                 do { signed = try await request("login", method: "POST", payload: ["email": email, "password": secret], token: nil) }
-                catch let api as SyncAPIError where api.status == 401 {
+                catch let api as SyncAPIError where api.status == 401 && olderAccount {
                     // Legacy account: the server knows the real password. Switch it
                     // to the derived secret so the password never travels again.
                     let legacy: SyncAccount = try await request("login", method: "POST", payload: ["email": email, "password": password], token: nil)
@@ -341,9 +345,12 @@ struct SyncCredentials {
             try await credentials.save(signed, server)
             guard !shuttingDown else { return }
             account = signed
-            notice = nil; blocked = nil; consecutiveFailures = 0
+            notice = nil; blocked = nil; consecutiveFailures = 0; signInRefused = false
             updateStatusForMode()
-        } catch { self.error = error.localizedDescription }
+        } catch {
+            signInRefused = !create && (error as? SyncAPIError)?.status == 401
+            self.error = error.localizedDescription
+        }
         busy = false
         if error == nil, mode == .cloud { await synchronizeAutomatically(trigger: .manual) }
     }

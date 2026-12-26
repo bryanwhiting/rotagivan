@@ -397,6 +397,7 @@ struct OnboardingView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var email = ""
     @State private var password = ""
+    @State private var olderAccount = false
     @State private var folderError: String?
 
     init(model: OnboardingModel, sync: SettingsSync) {
@@ -591,9 +592,10 @@ struct OnboardingView: View {
             } else {
                 TextField("Email", text: $email).textContentType(.username).accessibilityIdentifier("onboarding-transfer-email")
                 SecureField("Password", text: $password).textContentType(.password).accessibilityIdentifier("onboarding-transfer-password")
+                OlderAccountToggle(sync: sync, isOn: $olderAccount)
                 Button(sync.busy ? "Signing in…" : "Sign in") {
-                    let submitted = password; password = ""
-                    Task { await sync.authenticate(email: email, password: submitted, create: false) }
+                    let submitted = password, older = olderAccount; password = ""; olderAccount = false
+                    Task { await sync.authenticate(email: email, password: submitted, create: false, olderAccount: older) }
                 }
                 .buttonStyle(.rotaPrimary).keyboardShortcut(.defaultAction)
                 .disabled(sync.busy || email.isEmpty || password.count < 12)

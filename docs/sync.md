@@ -57,9 +57,10 @@ with the email) makes a master key, and HKDF derives two keys from it: the
 which seals the document with AES-GCM. The revision number is authenticated, so
 an old copy cannot be passed off as a new one. There is no password reset.
 
-One exception: if that sign-in is refused, Rota tries once more with the password
-as typed, over HTTPS, because accounts made before 1.1.248 still use it. It then
-moves the account to the derived key.
+One exception: accounts made before 1.1.248 still use the password as typed. After
+a refused sign-in, Rota offers "I made this account before Rota 1.1.248". Only
+with that checked does it send the password, once and over HTTPS, and then move
+the account to the derived key. A mistyped password is never sent.
 
 Logins last 30 days and renew themselves with the saved key. Rota asks for the
 password again only when it was changed on another Mac.

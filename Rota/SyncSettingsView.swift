@@ -6,6 +6,7 @@ struct SyncSettingsView: View {
     @State private var password = ""
     @State private var confirmation = ""
     @State private var creating = false
+    @State private var olderAccount = false
     @State private var changingPassword = false
     @State private var currentPassword = ""
     @State private var newPassword = ""
@@ -58,10 +59,11 @@ struct SyncSettingsView: View {
                     // Signed in by an older build: the password is needed once to derive the key.
                     Text("Enter the password for \(account.email) to unlock sync on this Mac.")
                     SecureField("Password", text: $password).textContentType(.password)
+                    OlderAccountToggle(sync: sync, isOn: $olderAccount)
                     HStack {
                         Button("Unlock") {
-                            let submitted = password; password = ""
-                            Task { await sync.authenticate(email: account.email, password: submitted, create: false) }
+                            let submitted = password, older = olderAccount; password = ""; olderAccount = false
+                            Task { await sync.authenticate(email: account.email, password: submitted, create: false, olderAccount: older) }
                         }.buttonStyle(.rotaPrimary).disabled(sync.busy || password.count < 12)
                         Button("Sign out") { Task { await sync.signOut() } }
                     }
@@ -69,11 +71,11 @@ struct SyncSettingsView: View {
                     Text("Sign in to keep settings and API keys in sync on your Macs.").foregroundStyle(.secondary)
                     TextField("Email", text: $email).textContentType(.username)
                     SecureField("Password", text: $password).textContentType(creating ? .newPassword : .password)
-                    if creating { SecureField("Confirm password", text: $confirmation) }
+                    if creating { SecureField("Confirm password", text: $confirmation) } else { OlderAccountToggle(sync: sync, isOn: $olderAccount) }
                     HStack {
                         Button(creating ? "Create account" : "Sign in") {
-                            let submitted = password; password = ""; confirmation = ""
-                            Task { await sync.authenticate(email: email, password: submitted, create: creating) }
+                            let submitted = password, older = olderAccount && !creating; password = ""; confirmation = ""; olderAccount = false
+                            Task { await sync.authenticate(email: email, password: submitted, create: creating, olderAccount: older) }
                         }.buttonStyle(.rotaPrimary)
                             .disabled(sync.busy || email.isEmpty || password.count < 12 || (creating && confirmation != password))
                             .accessibilityIdentifier("sync-sign-in")
@@ -329,5 +331,21 @@ struct SyncModeChooser: View {
             .contentShape(Rectangle())
         }.buttonStyle(.plain)
         .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+}
+
+/// Offered only after a refused sign-in, because it sends the password as typed.
+struct OlderAccountToggle: View {
+    @ObservedObject var sync: SettingsSync
+    @Binding var isOn: Bool
+    var body: some View {
+        if sync.signInRefused {
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("I made this account before Rota 1.1.248", isOn: $isOn)
+                    .toggleStyle(.checkbox).accessibilityIdentifier("sync-older-account")
+                Text("Check the password first. This sends it to the server once, then upgrades the account so it is never sent again.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }

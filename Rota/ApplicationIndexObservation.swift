@@ -8,8 +8,10 @@ protocol ApplicationIndexChangeObserving: AnyObject {
     @MainActor func stop()
 }
 
-/// Recursive filesystem notifications, filtered to application roots. Watching
-/// their parents also detects creation/replacement of an optional root itself.
+/// Recursive filesystem notifications for the application roots only. Their
+/// parents are watched without recursion, to notice an optional root being
+/// created or replaced: the parent of ~/Applications is the home folder, and a
+/// recursive stream there woke Rota for every file any program wrote.
 /// All stream setup/teardown stays off the main thread and never waits for I/O.
 final class ApplicationIndexObservation: ApplicationIndexChangeObserving, @unchecked Sendable {
     static func matches(path: String, roots: [String]) -> Bool {
@@ -64,7 +66,9 @@ final class ApplicationIndexObservation: ApplicationIndexChangeObserving, @unche
     private final class StreamState: @unchecked Sendable {
         var stream: FSEventStreamRef?
         var started = false
+        var parents: [DispatchSourceFileSystemObject] = []
         func tearDown() {
+            parents.forEach { $0.cancel() }; parents = []
             guard let stream else { return }
             if started { FSEventStreamStop(stream) }
             FSEventStreamInvalidate(stream); FSEventStreamRelease(stream)
@@ -72,6 +76,30 @@ final class ApplicationIndexObservation: ApplicationIndexChangeObserving, @unche
         }
     }
     private let state = StreamState()
+    /// Which directory each root currently is, without following a symlink.
+    private static func identities(_ roots: [String]) -> [String] {
+        roots.map { root in
+            var info = stat()
+            return lstat(root, &info) == 0 ? "\(info.st_dev) \(info.st_ino) \(info.st_mode & S_IFMT)" : ""
+        }
+    }
+    /// The nearest directory above `path` that exists.
+    private static func existingParent(_ path: String) -> String {
+        var parent = (path as NSString).deletingLastPathComponent
+        while !parent.isEmpty, parent != "/", access(parent, F_OK) != 0 { parent = (parent as NSString).deletingLastPathComponent }
+        return parent
+    }
+    /// Fires when an entry directly inside `directory` comes or goes.
+    private static func watch(_ directory: String, on queue: DispatchQueue, _ changed: @escaping @Sendable () -> Void) -> DispatchSourceFileSystemObject? {
+        let descriptor = open(directory, O_EVTONLY | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor,
+            eventMask: [.write, .delete, .rename, .revoke], queue: queue)
+        source.setEventHandler(handler: changed)
+        source.setCancelHandler { close(descriptor) }
+        source.resume()
+        return source
+    }
     @MainActor private var generation = UUID()
     @MainActor init(roots: [URL] = ExplorerApplicationCatalog.roots,
                     events: (@Sendable ([String], [UInt32]) -> Void)? = nil,
@@ -101,8 +129,13 @@ final class ApplicationIndexObservation: ApplicationIndexChangeObserving, @unche
                 release: { pointer in
                     if let pointer { Unmanaged<Context>.fromOpaque(pointer).release() }
                 }, copyDescription: nil)
-            let parents = roots.map { ($0 as NSString).deletingLastPathComponent }.filter { $0 != "/" }
-            let watched = Array(Set(roots + parents))
+            let identities = Self.identities(roots)
+            let rootsMayHaveChanged: @Sendable () -> Void = {
+                guard Self.identities(box.roots) != identities else { return }
+                box.reconfigure(); box.changed()
+            }
+            state.parents = Set(roots.map(Self.existingParent)).filter { $0 != "/" && !$0.isEmpty }
+                .compactMap { Self.watch($0, on: queue, rootsMayHaveChanged) }
             let created = withExtendedLifetime(box) { FSEventStreamCreate(nil, { _, info, count, paths, flags, _ in
                 guard let info else { return }
                 let box = Unmanaged<Context>.fromOpaque(info).takeUnretainedValue()
@@ -128,7 +161,7 @@ final class ApplicationIndexObservation: ApplicationIndexChangeObserving, @unche
                 box.decisions?("BATCH callback=\(changed) reconfigure=\(reconfigure)", box.roots, changed)
                 if reconfigure { box.reconfigure() }
                 if changed { box.changed() }
-            }, &context, watched as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.2,
+            }, &context, roots as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.2,
                 FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagWatchRoot)) }
             guard let created else {
                 onError("Automatic application updates unavailable. Use Reindex now to refresh installed apps.")
@@ -147,7 +180,7 @@ final class ApplicationIndexObservation: ApplicationIndexChangeObserving, @unche
                 onChange()
                 // A root retargeted before the stream began sent no event, and
                 // the stream would keep watching the old target.
-                if Set(Self.watchedRoots(self.roots)) != Set(roots) { box.reconfigure() }
+                if Set(Self.watchedRoots(self.roots)) != Set(roots) || Self.identities(roots) != identities { box.reconfigure() }
             }
         }
     }

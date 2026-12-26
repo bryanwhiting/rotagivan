@@ -364,6 +364,12 @@ struct LauncherSearchText: Sendable {
         known[key] = text
         return text
     }
+    /// Drops rows that left their catalog, so old pages do not pile up for days.
+    static func forget(_ rows: [LauncherSearchRow]) {
+        lock.lock(); defer { lock.unlock() }
+        for row in rows { known[Key(name: row.name, id: row.id)] = nil }
+    }
+    static var cachedCount: Int { lock.lock(); defer { lock.unlock() }; return known.count }
 
     static func folded(_ value: String) -> String {
         if value.utf8.allSatisfy({ $0 < 0x80 }) { return value.lowercased() }

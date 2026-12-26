@@ -172,6 +172,12 @@ import SQLite3
         ChromeTabRecency.shared.recordApp("test.other")
         precondition(names("cal") == ["Cal", "Calculator", "Calendar"], "A recently used app leads equal matches but not an exact name")
 
+        precondition(!ChromeTabRecency.shared.isSampling, "No timer outside Chrome")
+        ChromeTabRecency.shared.frontmostChanged(to: RecentPlaces.chromeBundleID)
+        precondition(ChromeTabRecency.shared.isSampling, "Switching to Chrome starts sampling")
+        ChromeTabRecency.shared.frontmostChanged(to: "test.other")
+        precondition(!ChromeTabRecency.shared.isSampling, "Leaving Chrome stops it")
+
         let suite = "Rota.BrowserDispatch.\(UUID().uuidString)"
         let preferences = UserDefaults(suiteName: suite)!
         preferences.set(true, forKey: "migration.rota.v1")

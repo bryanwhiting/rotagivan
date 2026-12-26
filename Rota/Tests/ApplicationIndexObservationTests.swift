@@ -120,6 +120,16 @@ private final class ObservationCallbackCounter: @unchecked Sendable {
         try? await Task.sleep(nanoseconds: 500_000_000)
         precondition(counter.calls == beforeUnrelated,
             "Watching a root's parent must not scan for unrelated home-directory changes")
+        precondition(!eventLog.description.contains("Unrelated"),
+            "Files elsewhere in the home folder must not even wake the watcher")
+        // Replacing the root itself, rather than something inside it.
+        try manager.moveItem(at: root, to: base.appendingPathComponent("OldRoot", isDirectory: true))
+        await eventually({ index.applications.isEmpty }, "Removing the Applications root must empty the index")
+        try app(root.appendingPathComponent("Reborn.app"), id: "fixture.reborn", name: "Reborn")
+        await eventually({ index.applications.map(\.bundleID) == ["fixture.reborn"] }, "A recreated Applications root must be indexed")
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        try app(root.appendingPathComponent("Later.app"), id: "fixture.rebornLater", name: "Later")
+        await eventually({ index.applications.count == 2 }, "A recreated Applications root must stay watched")
         let complete = index.applications
         await index.load()
         precondition(index.applications == complete, "A voice cache read must keep the stable complete snapshot")

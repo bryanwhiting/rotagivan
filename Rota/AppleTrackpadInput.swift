@@ -47,7 +47,39 @@ final class AppleTrackpadInput {
     var onReport: ReportHandler?
     private(set) var status: Status = .stopped
 
-    private static let refreshInterval: TimeInterval = 2
+    /// Which refreshes walk the registry in full, and how soon the next one is.
+    /// Listing the devices costs 0.4 ms, so once they are settled IOKit's own
+    /// notifications say when to look again and the poll is only a safety net.
+    struct RefreshPolicy {
+        static let soon: TimeInterval = 2
+        static let settled: TimeInterval = 60
+        /// How often the same entries are walked in full. A Bluetooth trackpad
+        /// can appear before its name does, so keep looking for a few refreshes.
+        static let settledWalks = 5
+        /// Registry entries behind the last full enumeration. A trackpad that
+        /// drops and returns between refreshes keeps its device ID but gets a
+        /// new entry, and its old handle never delivers another frame.
+        private(set) var incarnations: [UInt64] = []
+        private(set) var walks = 0
+        /// Every device found refused to start.
+        var needsRetry = false
+        /// False when IOKit cannot report arrivals and removals.
+        var notified = false
+
+        mutating func shouldWalk(_ current: [UInt64], force: Bool) -> Bool {
+            if current != incarnations { walks = 0 }
+            guard force || needsRetry || !isSettled || current.contains(0) else { return false }
+            incarnations = current
+            walks += 1
+            return true
+        }
+        /// Something came or went: look closely again.
+        mutating func deviceChanged() { walks = 0 }
+        private var isSettled: Bool { walks >= Self.settledWalks }
+        var interval: TimeInterval {
+            notified && isSettled && !needsRetry && !incarnations.contains(0) ? Self.settled : Self.soon
+        }
+    }
     // Navigator's physical descriptor is 2,048 units across 55 mm. Translating
     // the reverse-engineered Apple millimeter vector to that same logical scale
     // preserves existing gesture tuning and its truthful mm conversion.
@@ -69,15 +101,8 @@ final class AppleTrackpadInput {
     private var symbols: AppleMultitouchSymbols?
     private var deviceList: CFArray?
     private var sessions: [Session] = []
-    /// Registry entries behind the last full enumeration. A trackpad that drops
-    /// and returns between refreshes keeps its device ID but gets a new entry,
-    /// and its old handle never delivers another frame.
-    private var knownIncarnations: [UInt64] = []
-    /// How often the current entries were walked in full. A Bluetooth trackpad
-    /// can appear before its name does, so keep looking for a few refreshes.
-    private var walks = 0
-    private static let settledWalks = 5
-    private var needsRetry = false
+    private var policy = RefreshPolicy()
+    private var registry: AppleTrackpadRegistryWatcher?
     private var refreshTimer: Timer?
     private var wakeObserver: NSObjectProtocol?
     private var running = false
@@ -103,23 +128,45 @@ final class AppleTrackpadInput {
         // progress even if the stable device IDs happen to be unchanged.
         generation &+= 1
         setStatus(.looking)
-        rebuildDevices(force: true)
-        let timer = Timer(timeInterval: Self.refreshInterval, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.rebuildDevices(force: false) }
+        policy.deviceChanged()
+        // Look on the next refresh rather than at once: a trackpad that has only
+        // just appeared may not accept a start yet.
+        registry = AppleTrackpadRegistryWatcher { [weak self] in
+            self?.policy.deviceChanged()
+            self?.scheduleRefresh()
         }
-        refreshTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
+        policy.notified = registry != nil
+        rebuildDevices(force: true)
+        scheduleRefresh()
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.rebuildDevices(force: true) }
+            MainActor.assumeIsolated {
+                self?.policy.deviceChanged()
+                self?.rebuildDevices(force: true)
+                self?.scheduleRefresh()
+            }
         }
+    }
+
+    private func scheduleRefresh() {
+        guard running else { return }
+        let interval = policy.interval
+        guard refreshTimer?.timeInterval != interval else { return }
+        refreshTimer?.invalidate()
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+        timer.tolerance = interval / 10
+        refreshTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     /// Re-enumerates the framework's snapshot. This is also safe to call from a
     /// hotplug coordinator; unchanged device IDs do not disturb active streams.
     func refresh() {
         rebuildDevices(force: false)
+        scheduleRefresh()
     }
 
     func stop() {
@@ -131,6 +178,7 @@ final class AppleTrackpadInput {
         generation &+= 1
         refreshTimer?.invalidate()
         refreshTimer = nil
+        registry = nil
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
             self.wakeObserver = nil
@@ -142,27 +190,25 @@ final class AppleTrackpadInput {
     private func rebuildDevices(force: Bool) {
         guard running, let symbols else { return }
         guard let unmanagedList = symbols.createList() else {
-            walks = 0
+            policy.deviceChanged()
             tearDownDevices()
             setStatus(.unavailable("Apple trackpad enumeration is unavailable."))
             return
         }
         let newList = unmanagedList.takeRetainedValue()
         // Cheap check first: the full walk below reads whole registry property
-        // tables on the main thread, and this runs every two seconds.
-        let incarnations = Self.incarnations(in: newList, symbols: symbols)
-        if incarnations != knownIncarnations { walks = 0 }
-        if !force, !needsRetry, walks >= Self.settledWalks, !incarnations.contains(0) { return }
+        // tables on the main thread.
+        guard policy.shouldWalk(Self.incarnations(in: newList, symbols: symbols), force: force) else { return }
         let candidates = Self.trackpads(in: newList, symbols: symbols)
-        knownIncarnations = incarnations
-        walks += 1
-        if !force, !needsRetry, sessions.count == candidates.count,
+        if !force, !policy.needsRetry, sessions.count == candidates.count,
            zip(sessions, candidates).allSatisfy({ $0.identity == $1.identity && $0.incarnation == $1.incarnation }) { return }
 
         if !sessions.isEmpty { setStatus(.looking) }
         generation &+= 1
         tearDownDevices()
         guard running else { return }
+        // A trackpad that failed to start and then went away is not retried.
+        policy.needsRetry = false
         guard !candidates.isEmpty else {
             setStatus(.looking)
             return
@@ -171,7 +217,6 @@ final class AppleTrackpadInput {
         // The create-rule array owns its borrowed device elements. Keep it
         // alive until every corresponding stream has been stopped.
         deviceList = newList
-        needsRetry = false
         for candidate in candidates {
             let sink = AppleTrackpadCallbackSink(owner: self, generation: generation,
                                                   identity: candidate.identity)
@@ -189,7 +234,7 @@ final class AppleTrackpadInput {
         guard !sessions.isEmpty else {
             // Retry on the next refresh. With another trackpad working, wait for
             // a reconnect or wake instead: a rebuild would cut off its touches.
-            needsRetry = true
+            policy.needsRetry = true
             deviceList = nil
             setStatus(.looking)
             return
@@ -263,6 +308,7 @@ final class AppleTrackpadInput {
         generation &+= 1
         refreshTimer?.invalidate()
         refreshTimer = nil
+        registry = nil
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
             self.wakeObserver = nil
@@ -375,6 +421,42 @@ final class AppleTrackpadInput {
                   let number = property as? NSNumber, number.uint64Value == deviceID else { continue }
             return registryIdentity(for: service)
         }
+    }
+}
+
+/// Calls back on the main thread when a multitouch device appears or goes away.
+/// Reads only IOKit's registry; it never opens a device.
+@MainActor private final class AppleTrackpadRegistryWatcher {
+    private let changed: () -> Void
+    private nonisolated(unsafe) let port: IONotificationPortRef
+    private nonisolated(unsafe) var iterators: [io_iterator_t] = []
+
+    init?(_ changed: @escaping () -> Void) {
+        guard let port = IONotificationPortCreate(kIOMainPortDefault) else { return nil }
+        self.port = port
+        self.changed = changed
+        IONotificationPortSetDispatchQueue(port, .main)
+        for event in [kIOFirstMatchNotification, kIOTerminatedNotification] {
+            var iterator: io_iterator_t = 0
+            guard IOServiceAddMatchingNotification(port, event, IOServiceMatching("AppleMultitouchDevice"), { context, iterator in
+                guard let context else { return }
+                let watcher = Unmanaged<AppleTrackpadRegistryWatcher>.fromOpaque(context).takeUnretainedValue()
+                AppleTrackpadRegistryWatcher.drain(iterator)
+                MainActor.assumeIsolated { watcher.changed() }
+            }, Unmanaged.passUnretained(self).toOpaque(), &iterator) == KERN_SUCCESS else { return nil }
+            iterators.append(iterator)
+            // Draining is what arms the notification.
+            Self.drain(iterator)
+        }
+    }
+
+    private nonisolated static func drain(_ iterator: io_iterator_t) {
+        while case let service = IOIteratorNext(iterator), service != 0 { IOObjectRelease(service) }
+    }
+
+    deinit {
+        for iterator in iterators { IOObjectRelease(iterator) }
+        IONotificationPortDestroy(port)
     }
 }
 

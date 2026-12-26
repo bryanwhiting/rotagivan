@@ -22,7 +22,6 @@ struct ChromeHistoryEntry: Hashable, Sendable {
 actor ChromeHistoryIndex {
     static let shared = ChromeHistoryIndex()
     static let maximumEntries = 3000
-    static let refreshInterval: TimeInterval = 120
     static let staleAfter: TimeInterval = 30
     /// Each profile is read a little deeper than the final bound so that the
     /// site-prefix deduplication across profiles still fills the list.
@@ -31,34 +30,22 @@ actor ChromeHistoryIndex {
     private(set) var entries: [ChromeHistoryEntry] = []
     private(set) var lastRefresh: Date?
     private var enabled = false
-    private var periodic: Task<Void, Never>?
     private var refresh: Task<[ChromeHistoryEntry]?, Never>?
     private var loadedVersion: [String]?
     private let profileRoot: URL
-    private let interval: TimeInterval
 
-    init(profileRoot: URL = ChromeLocalHistory.profileRoot, interval: TimeInterval = ChromeHistoryIndex.refreshInterval) {
-        self.profileRoot = profileRoot
-        self.interval = interval
-    }
+    init(profileRoot: URL = ChromeLocalHistory.profileRoot) { self.profileRoot = profileRoot }
 
     var isEnabled: Bool { enabled }
 
     /// The General settings toggle and the launcher both route through here;
-    /// turning the feature off cancels the periodic read and drops the cache.
+    /// turning the feature off cancels a read under way and drops the cache.
+    /// There is no periodic read: each costs a fifth of a second of CPU, and
+    /// opening the launcher shows the last rows at once and refreshes them.
     func setEnabled(_ on: Bool) {
         guard on != enabled else { return }
         enabled = on
-        if on {
-            periodic = Task { [weak self, interval] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
-                    guard !Task.isCancelled, let self else { return }
-                    _ = await self.refreshNow()
-                }
-            }
-        } else {
-            periodic?.cancel(); periodic = nil
+        if !on {
             refresh?.cancel(); refresh = nil
             entries = []; lastRefresh = nil; loadedVersion = nil
         }
@@ -78,11 +65,14 @@ actor ChromeHistoryIndex {
         guard enabled else { return [] }
         if let refresh { return await refresh.value ?? entries }
         let root = profileRoot, version = Self.version(profileRoot: root)
-        let unchanged = version == loadedVersion
+        let unchanged = version == loadedVersion, previous = entries
         let task = Task.detached(priority: .utility) { () -> [ChromeHistoryEntry]? in
             if unchanged { return nil }
             let entries = Self.load(profileRoot: root)
-            // Fold the titles here so the first keystroke does not.
+            // Fold the titles here so the first keystroke does not, and let go
+            // of the pages that dropped off the list.
+            let kept = Set(entries)
+            LauncherSearchText.forget(LauncherAction.chromeHistory(previous.filter { !kept.contains($0) }).map(\.searchRow))
             for row in LauncherAction.chromeHistory(entries).map(\.searchRow) { _ = LauncherSearchText.cached(name: row.name, id: row.id) }
             return entries
         }
@@ -155,6 +145,8 @@ actor ChromeHistoryIndex {
               let database else { if database != nil { sqlite3_close(database) }; return nil }
         defer { sqlite3_close(database) }
         sqlite3_busy_timeout(database, 100)
+        // Every page is read once; mapping the copy skips a read call for each.
+        sqlite3_exec(database, "PRAGMA mmap_size=1073741824", nil, nil, nil)
         let sql = """
             SELECT url, title, last_visit_time, visit_count FROM urls
             WHERE hidden = 0 AND (url LIKE 'http://%' OR url LIKE 'https://%')

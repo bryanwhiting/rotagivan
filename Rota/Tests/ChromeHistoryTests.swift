@@ -107,7 +107,7 @@ private func chromeTime(_ unix: TimeInterval) -> Int64 { Int64((unix + 11_644_47
 
         // The actor never reads while off, serves its cache while fresh, and
         // refreshes on demand once stale.
-        let index = ChromeHistoryIndex(profileRoot: root, interval: 3600)
+        let index = ChromeHistoryIndex(profileRoot: root)
         let disabledSnapshot = await index.snapshot()
         let disabledFlag = await index.isEnabled
         require(disabledSnapshot.isEmpty && disabledFlag == false, "disabled index returns nothing")
@@ -128,6 +128,14 @@ private func chromeTime(_ unix: TimeInterval) -> Int64 { Int64((unix + 11_644_47
         async let b = index.refreshNow()
         let (ra, rb) = await (a, b)
         require(ra.count == 5 && rb.count == 5, "concurrent refreshes share one read")
+        // Pages that leave the list must not leave their search text behind.
+        let folded = LauncherSearchText.cachedCount
+        try FileManager.default.removeItem(at: root.appendingPathComponent("Profile 3"))
+        try makeHistory(at: root.appendingPathComponent("Profile 3"), rows: [
+            ("https://newer.example.com/", "Newer still", 1, chromeTime(base + 6000), 0)])
+        let replaced = await index.refreshNow()
+        require(replaced.count == 5 && !replaced.contains { $0.url == "https://new.example.com/" }, "the replaced page is gone")
+        require(LauncherSearchText.cachedCount == folded, "search text: \(LauncherSearchText.cachedCount), was \(folded)")
         await index.setEnabled(false)
         let cleared = await index.entries
         let afterOff = await index.snapshot()

@@ -168,18 +168,16 @@ test_dir=$(mktemp -d "${${TMPDIR:-/private/tmp}%/}/rota-tests.XXXXXX") || exit
 objects="$test_dir/objects"
 mkdir "$objects" || exit
 
-# Tests create throwaway UserDefaults suites, which land in ~/Library/Preferences
-# and survive a failed precondition. Sweep them whenever the run ends so they do
-# not accumulate (tens of thousands were found) and slow cfprefsd for every app.
-cleanup_test_preferences() {
-  local uuid='[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}'
-  # The (givan)? alternatives still sweep suites left behind by runs before the rename.
-  ls "$HOME/Library/Preferences" 2>/dev/null | grep -E "^(Rota(givan)?\.[A-Za-z]+\.${uuid}\.plist|Rota(givan)?SettingsTests\.${uuid}\.plist|local\.rota(givan)?\.(activation-test|external-shortcut-test|shortcut-atlas-fixture|tests\.[a-z-]+)\.${uuid}(\.settings)?\.plist|local\.rota(givan)?\.typing-test\.plist|rota(givan)?-[0-9]+-[a-zA-Z-]+\.plist|rota(givan)?-actions-organizer-smoke\.plist|mcp-tests-.*\.plist)$" \
-    | while IFS= read -r name; do rm -f "$HOME/Library/Preferences/$name"; done
-}
+# Tests create hundreds of throwaway UserDefaults suites. Through cfprefsd each
+# one costs the login session a file handle until, at 512, no app can save its
+# settings. So tests read and write preference files themselves, in a home folder
+# of their own.
+test_home="$test_dir/home"
+mkdir -p "$test_home/Library/Preferences" || exit
+test_environment=(__CFPREFERENCES_AVOID_DAEMON=1 "CFFIXED_USER_HOME=$test_home")
 # Object files go when the run ends. Logs, screenshots and the binaries of
 # failed tests stay in $test_dir.
-trap 'rm -rf "${test_dir:?}/objects"; cleanup_test_preferences' EXIT
+trap 'rm -rf "${test_dir:?}/objects" "${test_dir:?}/home"' EXIT
 # Compilers and tests all have $test_dir in their command line.
 trap 'kill ${${(v)jobstates#*:*:}%%=*} 2>/dev/null; pkill -f "${test_dir:?}/"; exit 130' INT TERM
 
@@ -248,7 +246,7 @@ run() {
   if [[ ! -x "$dir/$name" ]]; then
     result="did not compile"
   else
-    perl -e 'alarm shift; exec @ARGV' $hang_limit "$dir/$name" ${${=args_of[$name]}/#OUT/$dir} > "$dir/output.log" 2>&1
+    perl -e 'alarm shift; exec @ARGV' $hang_limit env $test_environment "$dir/$name" ${${=args_of[$name]}/#OUT/$dir} > "$dir/output.log" 2>&1
     code=$?
     if (( code == 0 )); then touch "$dir/passed"; rm "${dir:?}/${name:?}"
     elif (( code == 142 )); then result="hung for ${hang_limit}s"

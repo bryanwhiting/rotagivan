@@ -126,9 +126,10 @@ import Network
         precondition(script.contains("/usr/bin/defaults write 'local.rota' update.swapFailure"))
 
         // Running the script against a scratch target performs the swap for real.
-        let domain = "local.rota.tests.update-swap.\(UUID().uuidString)"
         let target = scratch.appendingPathComponent("target/Rota.app")
         func swap(stagedExists: Bool, running: Bool = false, version: String = "2", tampered: Bool = false) throws -> (status: Int32, marker: String, leftovers: [String], failure: String?) {
+            // One domain per swap: this process caches what it read, unlike the reopened app, a new process.
+            let domain = "local.rota.tests.update-swap.\(UUID().uuidString)"
             let staging = scratch.appendingPathComponent("staging"), staged = staging.appendingPathComponent("Rota.app")
             for (bundle, text) in [(target, "old")] + (stagedExists ? [(staged, "new")] : []) {
                 try? FileManager.default.removeItem(at: bundle)

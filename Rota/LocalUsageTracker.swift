@@ -259,6 +259,17 @@ final class LocalUsageTracker: ObservableObject {
         let target = NSAppleEventDescriptor(bundleIdentifier: chromeID)
         return AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, ask)
     }
+    /// Compiled on first use and kept: a compile costs 0.7 ms and this runs every
+    /// five seconds. Used only on the `browser` queue.
+    private static let frontTabURL = NSAppleScript(source: """
+        with timeout of 1 seconds
+            tell application "Google Chrome"
+                if (count of windows) = 0 then return ""
+                if mode of front window is "incognito" then return ""
+                return URL of active tab of front window
+            end tell
+        end timeout
+        """)
     private func captureChrome(pid: pid_t) {
         guard !browserBusy else { return }; browserBusy = true
         let token = generation, requested = ProcessInfo.processInfo.systemUptime
@@ -266,17 +277,8 @@ final class LocalUsageTracker: ObservableObject {
             var domain: String?
             // No prompt from background polling. No incognito URL is requested.
             if Self.chromePermission(ask: false) == noErr {
-                let source = """
-                with timeout of 1 seconds
-                    tell application "Google Chrome"
-                        if (count of windows) = 0 then return ""
-                        if mode of front window is "incognito" then return ""
-                        return URL of active tab of front window
-                    end tell
-                end timeout
-                """
                 var failure: NSDictionary?
-                let value = NSAppleScript(source: source)?.executeAndReturnError(&failure).stringValue
+                let value = Self.frontTabURL?.executeAndReturnError(&failure).stringValue
                 if failure == nil, let value { domain = UsagePrivacy.host(value) }
             }
             let captured = domain

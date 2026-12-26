@@ -129,23 +129,39 @@ enum ChromeLocalHistory {
     private var lastWindowTitle: String?
     private func key(_ tab: ChromeRecentTab) -> String { tab.url.isEmpty ? tab.id : tab.url }
 
+    /// Whether the two-second sampler runs. It only does while Chrome is in front.
+    var isSampling: Bool { timer != nil }
+
     func start() {
-        guard timer == nil else { return }
-        let timer = Timer(timeInterval: 2, repeats: true) { _ in
-            Task { @MainActor in ChromeTabRecency.shared.sampleIfChromeIsActive() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
-        if let app = NSWorkspace.shared.frontmostApplication { recordApp(app) }
+        guard activation == nil else { return }
+        let front = NSWorkspace.shared.frontmostApplication
+        if let front { recordApp(front) }
+        frontmostChanged(to: front?.bundleIdentifier)
         activation = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
             object: nil, queue: .main) { notification in
             guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-            MainActor.assumeIsolated { ChromeTabRecency.shared.recordApp(app) }
+            MainActor.assumeIsolated {
+                ChromeTabRecency.shared.recordApp(app)
+                ChromeTabRecency.shared.frontmostChanged(to: app.bundleIdentifier)
+            }
         }
     }
 
+    /// Tabs only change under the user while Chrome is in front, so no timer
+    /// runs in any other app.
+    func frontmostChanged(to bundleID: String?) {
+        guard bundleID == RecentPlaces.chromeBundleID else { timer?.invalidate(); timer = nil; return }
+        guard timer == nil else { return }
+        let timer = Timer(timeInterval: 2, repeats: true) { _ in
+            MainActor.assumeIsolated { ChromeTabRecency.shared.sampleIfChromeIsActive() }
+        }
+        timer.tolerance = 0.5
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
     func stop() {
-        timer?.invalidate(); timer = nil
+        frontmostChanged(to: nil)
         if let activation { NSWorkspace.shared.notificationCenter.removeObserver(activation) }
         activation = nil
     }

@@ -83,6 +83,29 @@ struct AppleTrackpadInputTests {
         precondition(!AppleTrackpadInput.callbackIsCurrent(running: true, callbackGeneration: 4,
                                                            currentGeneration: 4, deviceKnown: false))
 
+        // Settled devices are left alone; a change, a retry or an unknown entry is not.
+        var policy = AppleTrackpadInput.RefreshPolicy()
+        policy.notified = true
+        precondition(policy.interval == 2, "Look soon until the devices settle")
+        for _ in 0..<5 { precondition(policy.shouldWalk([7], force: false)) }
+        precondition(!policy.shouldWalk([7], force: false) && policy.interval == 60)
+        precondition(policy.shouldWalk([7], force: true) && policy.interval == 60, "A forced walk of the same devices stays settled")
+        policy.deviceChanged()
+        precondition(policy.interval == 2 && policy.shouldWalk([7], force: false), "A registry event resumes looking")
+        precondition(policy.shouldWalk([9], force: false) && policy.walks == 1, "A new registry entry starts over")
+        for _ in 0..<5 { _ = policy.shouldWalk([9], force: false) }
+        precondition(policy.interval == 60)
+        policy.needsRetry = true
+        precondition(policy.interval == 2 && policy.shouldWalk([9], force: false), "A trackpad that would not start is retried")
+        policy.needsRetry = false
+        // It was unplugged: nothing left to look for after a few refreshes.
+        for _ in 0..<5 { precondition(policy.shouldWalk([], force: false)) }
+        precondition(!policy.shouldWalk([], force: false) && policy.interval == 60)
+        for _ in 0..<9 { precondition(policy.shouldWalk([0], force: false) && policy.interval == 2, "An unnamed entry is walked every time") }
+        policy = AppleTrackpadInput.RefreshPolicy()
+        for _ in 0..<9 { _ = policy.shouldWalk([7], force: false) }
+        precondition(policy.interval == 2, "Without notifications the poll keeps its old pace")
+
         let input = AppleTrackpadInput()
         var observed: [AppleTrackpadInput.Status] = []
         var reports = 0

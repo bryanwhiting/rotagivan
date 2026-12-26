@@ -562,6 +562,7 @@ private struct PackNode {
 
     static func document(_ yaml: String) throws -> PackNode {
         guard yaml.utf8.count <= 1_048_576 else { throw MacroPackError("The pack is larger than 1 MB.") }
+        if let line = YAMLAnchors.firstLine(in: yaml) { throw PackProblem(line, "YAML anchors and aliases are not supported.").error }
         do {
             // Nodes hold their anchors weakly, so the parser must outlive the walk
             // for anchors (and the aliases that expand them) to be refused.

@@ -207,7 +207,7 @@ enum UpdateInstall {
     }
 
     /// Room for the archive, the unpacked bundle and the copy beside the installed app.
-    static func requiredBytes(archiveSize: Int?) -> Int64 { max(200_000_000, Int64(archiveSize ?? 0) * 12) }
+    static func requiredBytes(archiveSize: Int?) -> Int64 { max(200_000_000, min(max(0, Int64(archiveSize ?? 0)), 1 << 50) * 12) }
 
     static func checkSpace(archiveSize: Int?, at folders: [URL]) throws {
         let needed = requiredBytes(archiveSize: archiveSize)
@@ -299,10 +299,11 @@ enum UpdateInstall {
     static let swapFailureKey = "update.swapFailure"
 
     /// The script that waits for this process to exit, copies the new bundle
-    /// beside the old one, then swaps the two by renaming, so an interrupted
-    /// copy never leaves a half-written app. On any failure the old copy stays
-    /// in place, is reopened, and says why.
-    static func swapScript(pid: Int32, staged: URL, target: URL, stagingDirectory: URL, defaultsDomain: String = "local.rota") -> String {
+    /// beside the old one, checks that copy against `requirement` (the staged
+    /// one could have changed while Rota was quitting), then swaps the two by
+    /// renaming, so an interrupted copy never leaves a half-written app. On any
+    /// failure the old copy stays in place, is reopened, and says why.
+    static func swapScript(pid: Int32, staged: URL, target: URL, stagingDirectory: URL, requirement: String, defaultsDomain: String = "local.rota") -> String {
         let s = shellQuote(staged.path), t = shellQuote(target.path), d = shellQuote(stagingDirectory.path)
         return """
         #!/bin/sh
@@ -322,6 +323,7 @@ enum UpdateInstall {
           /bin/sleep 0.2
         done
         /usr/bin/ditto \(s) "$new" || fail "The new version could not be copied. Check free disk space and that you can change the folder Rota is in."
+        /usr/bin/codesign --verify --deep --strict --all-architectures -R=\(shellQuote(requirement)) "$new" || fail "The new version changed after it was checked, so it wasn't installed."
         /bin/mv \(t) "$old" || fail "macOS did not allow the installed copy to be moved."
         if ! /bin/mv "$new" \(t); then
           /bin/mv "$old" \(t)
@@ -353,6 +355,24 @@ enum UpdateInstall {
             throw Failure.signature("the running copy has no designated requirement")
         }
         return requirement
+    }
+
+    /// What an installed release must satisfy: the running copy's own requirement
+    /// and exactly the version offered, so an older signed release is refused too.
+    static func requirement(for manifest: ReleaseManifest) throws -> (compiled: SecRequirement, text: String) {
+        var running: CFString?
+        guard SecRequirementCopyString(try requirementOfRunningCode(), [], &running) == errSecSuccess, let running else {
+            throw Failure.signature("the running copy's requirement is unreadable")
+        }
+        guard [manifest.version, manifest.build].allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && ($0.isNumber || $0.isLetter || $0 == "." || $0 == "-") } }) else {
+            throw Failure.wrongBundle("unusual version \(manifest.identity)")
+        }
+        let text = "(\(running)) and info [CFBundleShortVersionString] = \"\(manifest.version)\" and info [CFBundleVersion] = \"\(manifest.build)\""
+        var compiled: SecRequirement?
+        guard SecRequirementCreateWithString(text as CFString, [], &compiled) == errSecSuccess, let compiled else {
+            throw Failure.signature("the release's requirement is not valid")
+        }
+        return (compiled, text)
     }
 
     /// How the running copy is signed: a Developer ID or Apple Development
@@ -440,19 +460,17 @@ enum UpdateInstall {
               info["CFBundleVersion"] as? String == manifest.build else {
             throw Failure.wrongBundle("it is \(info["CFBundleShortVersionString"] ?? "?") (\(info["CFBundleVersion"] ?? "?")), not \(manifest.identity)")
         }
-        try verify(bundle: app, satisfies: try requirementOfRunningCode())
+        try verify(bundle: app, satisfies: try requirement(for: manifest).compiled)
         return app
     }
 
     /// Hands the swap to a detached shell and returns; the caller terminates the app.
-    static func scheduleSwap(staged: URL, stagingDirectory: URL, target: URL) throws {
-        let script = stagingDirectory.appendingPathComponent("install.sh")
-        let text = swapScript(pid: ProcessInfo.processInfo.processIdentifier, staged: staged, target: target, stagingDirectory: stagingDirectory)
-        try text.write(to: script, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+    static func scheduleSwap(staged: URL, stagingDirectory: URL, target: URL, manifest: ReleaseManifest) throws {
+        let text = swapScript(pid: ProcessInfo.processInfo.processIdentifier, staged: staged, target: target,
+                              stagingDirectory: stagingDirectory, requirement: try requirement(for: manifest).text)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = [script.path]
+        process.arguments = ["-c", text] // Not a file, which could be edited while it waits.
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -680,7 +698,7 @@ final class UpdateChecker: ObservableObject {
         do {
             log.notice("Installing \(manifest.identity, privacy: .public) from \(plan.archive.absoluteString, privacy: .public)")
             let staged = try await UpdateInstall.stage(plan, manifest: manifest, session: downloadSession)
-            try UpdateInstall.scheduleSwap(staged: staged.app, stagingDirectory: staged.directory, target: Bundle.main.bundleURL)
+            try UpdateInstall.scheduleSwap(staged: staged.app, stagingDirectory: staged.directory, target: Bundle.main.bundleURL, manifest: manifest)
             log.notice("Update verified; quitting so the swap can run")
             NSApp.terminate(nil)
         } catch {

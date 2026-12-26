@@ -532,6 +532,35 @@ import Foundation
         // Every advertised tool is implemented.
         for tool in MCPToolCatalog.names { precondition(!remote(tool, ["zz": 1]).text.contains("Unknown tool"), tool) }
 
+        // Clients that connect and say nothing can't use up the app's threads.
+        var silent: [Int32] = []
+        for _ in 0..<60 {
+            let descriptor = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+            var address = MCPSocket.address(socket.path)!
+            let connected = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+            }
+            if connected == 0 { silent.append(descriptor) } else { close(descriptor) }
+            usleep(2_000)
+        }
+        let refused = silent.filter { descriptor in
+            MCPSocket.setTimeout(descriptor, seconds: 1)
+            var byte: UInt8 = 0
+            return recv(descriptor, &byte, 1, MSG_DONTWAIT) == 0
+        }
+        precondition(silent.count - refused.count <= MCPBridgeServer.maximumClients, "\(silent.count) connected, \(refused.count) refused")
+        for descriptor in silent { close(descriptor) }
+        for _ in 0..<100 where !remote("list_bookmarks", [:]).ok { usleep(20_000) }
+        // Nor can one that sends a byte at a time stay forever.
+        var pair: [Int32] = [0, 0]
+        precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+        MCPSocket.setTimeout(pair[0], seconds: 5); MCPSocket.setTimeout(pair[1], seconds: 5)
+        let slow = pair[1]
+        Thread.detachNewThread { for _ in 0..<60 { usleep(50_000); if !MCPSocket.writeAll(slow, Data([32])) { break } }; close(slow) }
+        let trickling = Date()
+        precondition(MCPSocket.readLine(pair[0], limit: 1_000, within: 0.3) == nil && Date().timeIntervalSince(trickling) < 2)
+        close(pair[0])
+
         // Concurrent clients are served independently.
         let first = remote("list_bookmarks", [:]), second = remote("get_settings_summary", [:])
         precondition(first.ok && second.ok && first.text.contains("bridge.example"))

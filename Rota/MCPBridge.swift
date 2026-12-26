@@ -18,6 +18,10 @@ import Foundation
     private var applications: @MainActor () -> [ExplorerApplication] = { [] }
     private var descriptor: Int32 = -1
     private var source: DispatchSourceRead?
+    /// Each client holds a thread while it is served, and the system gives the
+    /// whole app only 64 for this kind of work.
+    nonisolated static let maximumClients = 32
+    private nonisolated let slots = DispatchSemaphore(value: maximumClients)
     private nonisolated let queue = DispatchQueue(label: "local.rota.mcp", attributes: .concurrent)
 
     init(defaults: UserDefaults = .standard, socketURL: URL = MCPBridgeEndpoint.socketURL) {
@@ -104,13 +108,14 @@ import Foundation
     }
 
     private nonisolated func serve(_ client: Int32) {
+        guard slots.wait(timeout: .now()) == .success else { close(client); return }
         queue.async {
-            defer { close(client) }
+            defer { close(client); self.slots.signal() }
             _ = fcntl(client, F_SETFL, fcntl(client, F_GETFL) & ~O_NONBLOCK)
             MCPSocket.setTimeout(client, seconds: 10)
             guard MCPSocket.peerIsCurrentUser(client) else { return }
             let reply: (ok: Bool, text: String)
-            if let line = MCPSocket.readLine(client, limit: MCPBridgeEndpoint.maximumLineBytes),
+            if let line = MCPSocket.readLine(client, limit: MCPBridgeEndpoint.maximumLineBytes, within: 10),
                let request = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                let tool = request["tool"] as? String {
                 let arguments = request["arguments"] as? [String: Any] ?? [:]

@@ -48,7 +48,9 @@ enum MCPSocket {
     }
 
     /// Reads one newline-terminated line. Nil on EOF before a newline, timeout or overflow.
-    static func readLine(_ descriptor: Int32, limit: Int) -> Data? {
+    /// The socket's own timeout restarts with every byte; `within` bounds the whole line.
+    static func readLine(_ descriptor: Int32, limit: Int, within seconds: TimeInterval = .infinity) -> Data? {
+        let started = ProcessInfo.processInfo.systemUptime
         var result = Data()
         var buffer = [UInt8](repeating: 0, count: 65_536)
         while true {
@@ -59,7 +61,7 @@ enum MCPSocket {
                 return result.count <= limit ? result : nil
             }
             result.append(contentsOf: buffer[0..<count])
-            guard result.count <= limit else { return nil }
+            guard result.count <= limit, ProcessInfo.processInfo.systemUptime - started < seconds else { return nil }
         }
     }
 

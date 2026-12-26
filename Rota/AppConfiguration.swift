@@ -1,5 +1,6 @@
 import Foundation
 import ConfigurationYAML
+import CYaml
 
 extension ShortcutConfiguration {
     func preferences(defaultID: UInt32 = 1) throws -> [String: Any] {
@@ -39,6 +40,9 @@ struct AppConfiguration: Codable {
     }
 
     static func parse(_ yaml: String) throws -> Self {
+        guard YAMLAnchors.firstLine(in: yaml) == nil else {
+            throw ConfigurationError("YAML anchors and aliases are not supported in configurations.")
+        }
         // Inspect numeric values BEFORE model decoding, which may sanitize
         // old cursor curves. Invalid imports must not silently change values.
         let raw = try ConfigurationYAML.decode(ConfigurationValue.self, from: yaml)
@@ -74,6 +78,22 @@ struct AppConfiguration: Codable {
             result.activeConfigurationID = activeConfigurationID ?? active.flatMap { profiles?[$0].id }
             return result
         }
+    }
+
+    /// Reading Chrome's history is the person's own choice in Settings: a profile
+    /// that does not have it in `current` does not gain it from a file an agent sends.
+    func withoutNewHistoryAccess(comparedTo current: Self) -> Self {
+        func allowed(_ id: String?) -> Bool {
+            (current.profiles?.first { $0.id == id }?.settings ?? (id == current.activeConfigurationID ? current.settings : nil))?.resolvedSearchChromeHistory == true
+        }
+        var result = self
+        if !allowed(activeConfigurationID ?? current.activeConfigurationID) { result.settings.searchChromeHistory = nil }
+        result.profiles = profiles?.map { profile in
+            var profile = profile
+            if !allowed(profile.id) { profile.settings.searchChromeHistory = nil }
+            return profile
+        }
+        return result
     }
 
     /// These settings with out-of-range numbers corrected, or nil when none are.
@@ -217,6 +237,40 @@ struct AppConfiguration: Codable {
     static func markCurrent(_ defaults: UserDefaults) {
         for key in ["migration.rota.v1", "migration.rota.independentFineMotion.v1", "migration.rota.cursorTransitionRange.v1"] {
             defaults.set(true, forKey: key)
+        }
+    }
+}
+
+/// Finds YAML anchors and aliases before a document is built. Building it expands
+/// aliases, and an expanded mapping key is hashed whole, so a few nested aliases
+/// used as a key would otherwise keep Rota busy for hours.
+enum YAMLAnchors {
+    /// The line of the first anchor or alias. Nil when there is none before the
+    /// end or the first syntax error, which the real parser then reports.
+    static func firstLine(in yaml: String) -> Int? {
+        var parser = yaml_parser_t()
+        guard yaml_parser_initialize(&parser) == 1 else { return nil }
+        defer { yaml_parser_delete(&parser) }
+        var yaml = yaml
+        return yaml.withUTF8 { bytes in
+            guard let start = bytes.baseAddress else { return nil }
+            yaml_parser_set_input_string(&parser, start, bytes.count)
+            yaml_parser_set_encoding(&parser, YAML_UTF8_ENCODING)
+            while true {
+                var event = yaml_event_t()
+                guard yaml_parser_parse(&parser, &event) == 1 else { return nil }
+                defer { yaml_event_delete(&event) }
+                let found: Bool
+                switch event.type {
+                case YAML_ALIAS_EVENT: found = true
+                case YAML_SCALAR_EVENT: found = event.data.scalar.anchor != nil
+                case YAML_SEQUENCE_START_EVENT: found = event.data.sequence_start.anchor != nil
+                case YAML_MAPPING_START_EVENT: found = event.data.mapping_start.anchor != nil
+                case YAML_STREAM_END_EVENT, YAML_NO_EVENT: return nil
+                default: found = false
+                }
+                if found { return Int(event.start_mark.line) + 1 }
+            }
         }
     }
 }

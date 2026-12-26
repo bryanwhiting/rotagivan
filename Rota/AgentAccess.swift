@@ -5,7 +5,8 @@ extension SettingsSync {
     var agentAccess: MCPSettingsTools.SettingsAccess {
         .init(export: { [unowned self] in try exportedYAML() },
               load: { [unowned self] yaml, dryRun in
-                  let next = try AppConfiguration.parse(yaml), current = try AppConfiguration.parse(exportedYAML())
+                  let current = try AppConfiguration.parse(exportedYAML())
+                  let next = try AppConfiguration.parse(yaml).withoutNewHistoryAccess(comparedTo: current)
                   let changes = try PortableSettings.changes(from: PortableSettings.tree(current), to: PortableSettings.tree(next))
                   if !dryRun && !changes.isEmpty { try load(next, reason: "Before an agent replaced all settings") }
                   return changes

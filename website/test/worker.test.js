@@ -504,7 +504,7 @@ test("the content security policy allows exactly the built inline scripts", asyn
   const html = '<script type="module">let a=1;</script><script src="/x.js"></script><script type="application/ld+json">{}</script>';
   const policy = securityHeaders([html, html]);
   const hash = Buffer.from(await webcrypto.subtle.digest("SHA-256", Buffer.from("let a=1;"))).toString("base64");
-  assert.match(policy, new RegExp(`script-src 'self' 'sha256-${hash.replace(/[+/]/g, "\\$&")}';`));
+  assert.match(policy, new RegExp(`script-src 'self' https://static\\.cloudflareinsights\\.com 'sha256-${hash.replace(/[+/]/g, "\\$&")}';`));
   assert.match(policy, /frame-ancestors 'none'/);
   assert.match(policy, /X-Frame-Options: DENY/);
   assert.ok(policy.split("\n").every((line) => line.length < 2000), "Cloudflare's _headers line limit");

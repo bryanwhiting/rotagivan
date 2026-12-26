@@ -19,7 +19,9 @@ export function securityHeaders(pages) {
   }
   const policy = [
     "default-src 'self'",
-    `script-src ${["'self'", ...[...hashes].sort()].join(" ")}`,
+    // Cloudflare adds its Web Analytics beacon to pages as it serves them.
+    `script-src ${["'self'", "https://static.cloudflareinsights.com", ...[...hashes].sort()].join(" ")}`,
+    "connect-src 'self' https://cloudflareinsights.com",
     // Pages use style attributes, which hashes cannot allow.
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",

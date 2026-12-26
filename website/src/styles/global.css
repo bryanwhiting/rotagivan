@@ -534,6 +534,10 @@ details > :not(summary) { margin: 0 0 16px 20px; color: var(--muted); font-size:
 }
 
 /* Changelog */
+/* Keeps the footer off screen until the notes arrive, so nothing jumps. */
+.releases[aria-busy="true"] {
+  min-height: 100vh;
+}
 .releases { display: grid; gap: 12px; margin-top: 40px; }
 .release { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 8px 28px; padding: 22px; }
 .release-version { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; font: 700 22px/1.2 var(--font-display); letter-spacing: -0.02em; }
